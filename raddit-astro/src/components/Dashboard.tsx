@@ -50,6 +50,21 @@ function fmtM(v: number | null | undefined): string {
   if (a >= 1e3) return sign + "$" + (a / 1e3).toFixed(1) + "K";
   return sign + "$" + a.toFixed(0);
 }
+/** 장외 세션 라벨 (#111). 정규장·미확인 세션은 null — 표시하지 않는다. */
+function sessionLabel(state: string | null | undefined): string | null {
+  if (state === "PRE") return "프리";
+  if (state === "POST" || state === "POSTPOST" || state === "CLOSED") return "애프터";
+  return null;
+}
+/** 정규장 종가 대비 장외 등락 배지 HTML. 장외 데이터가 없으면 빈 문자열. */
+function extChgHtml(d: Row): string {
+  const label = sessionLabel(d.session);
+  if (!label || d.extChg == null) return "";
+  const cls = d.extChg > 0 ? "up" : d.extChg < 0 ? "down" : "flat";
+  const sign = d.extChg > 0 ? "+" : "";
+  const title = d.extPrice != null ? ` title="${label} ${fmtPrice(d.extPrice)}"` : "";
+  return `<span class="ext-chg ${cls}"${title}>${label} ${sign}${d.extChg.toFixed(1)}%</span>`;
+}
 function rankMove(d: Row): { cls: string; txt: string } {
   if (!d.rank_24h_ago) return { cls: "new", txt: "NEW" };
   const diff = d.rank_24h_ago - d.rank;
@@ -330,6 +345,10 @@ export default function Dashboard() {
         price: d.quote ? d.quote.price : null,
         chg: d.quote ? d.quote.day_change_pct : null,
         vol: d.quote ? d.quote.volume : null,
+        // 장외 시세 (#111) — 정규장 등락률은 장외에 고정되므로 별도 칸으로 병기
+        session: d.quote ? d.quote.market_state ?? null : null,
+        extChg: d.quote ? d.quote.ext_change_pct ?? null : null,
+        extPrice: d.quote ? d.quote.ext_price ?? null : null,
         bidAskPct: d.buy_ratio_pct ?? null,
         bidAskTotal: d.bidAskTotal ?? null,
       }));
@@ -788,6 +807,7 @@ export default function Dashboard() {
     setDlgPrice(d && d.price != null ? fmtPrice(d.price) : "");
     setDlgChgHtml(d && d.chg != null
       ? `<span class="pill ${d.chg > 0 ? "up" : d.chg < 0 ? "down" : "flat"}">${(d.chg > 0 ? "+" : "") + d.chg.toFixed(2)}%</span>`
+        + extChgHtml(d)
       : "");
     setDlgExtPrice(ctx && ctx.price != null && ctx.session && ctx.session !== "regular"
       ? `${SESSION_TAG[ctx.session]} ${fmtPrice(ctx.price)} (참고)` : "");
@@ -843,7 +863,11 @@ export default function Dashboard() {
         setDlgPrice(fmtPrice(data.price));
         if (data.range === "min" && data.prev_close) {
           const chg = (data.price - data.prev_close) / data.prev_close * 100;
-          setDlgChgHtml(`<span class="pill ${chg > 0 ? "up" : chg < 0 ? "down" : "flat"}">${(chg > 0 ? "+" : "") + chg.toFixed(2)}%</span>`);
+          // 60초 자동 갱신마다 여기서 pill을 다시 만들므로 장외 배지(#111)도 함께 붙여야
+          // openDetail이 붙여둔 배지가 지워지지 않는다
+          const row = rows().find(r => r.ticker === ticker);
+          setDlgChgHtml(`<span class="pill ${chg > 0 ? "up" : chg < 0 ? "down" : "flat"}">${(chg > 0 ? "+" : "") + chg.toFixed(2)}%</span>`
+            + (row ? extChgHtml(row) : ""));
         }
       }
       drawChart(data);
@@ -1281,9 +1305,9 @@ export default function Dashboard() {
                     ? (d.mentions - d.mentions_24h_ago >= 0 ? "+" : "") + (d.mentions - d.mentions_24h_ago)
                     : "신규";
                   const mm = maxMentions();
-                  const chgHtml = d.chg != null
+                  const chgHtml = (d.chg != null
                     ? `<span class="pill ${d.chg > 0 ? "up" : d.chg < 0 ? "down" : "flat"}">${(d.chg > 0 ? "+" : "") + d.chg.toFixed(1)}%</span>`
-                    : "-";
+                    : "-") + extChgHtml(d);
                   return (
                     <tr data-ticker={d.ticker} tabindex="0"
                       onClick={() => openDetail(d.ticker)}

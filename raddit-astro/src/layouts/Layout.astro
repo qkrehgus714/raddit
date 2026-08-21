@@ -202,6 +202,15 @@
   /* 순위변동은 가격이 아니다 — 등락색(적·청) 대신 중립 (#174) */
   .pill.mv   { color: var(--ink-2); background: transparent; border: 1px solid var(--line); }
 
+  /* 장외(프리·애프터) 등락 — 정규장 pill 아래 보조 표기 (#111) */
+  .ext-chg {
+    display: block; margin-top: 3px;
+    font-size: 0.7rem; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--ink-2);
+  }
+  .ext-chg.up   { color: var(--up); }
+  .ext-chg.down { color: var(--down); }
+
   .mention-cell { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
   .mbar-track { width: 100px; height: 6px; border-radius: 3px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
   .mbar { height: 100%; background: var(--bar); min-width: 3px; }
