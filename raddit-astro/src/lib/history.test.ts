@@ -167,6 +167,7 @@ describe("collectOnce", () => {
   const deps = (over: Partial<CollectDeps> = {}): CollectDeps => ({
     fetchMentions: async () => [mention("ASTS", 1, 100), mention("GEVO", 2, 50)],
     fetchSpikeQuotes: async () => new Map([["ASTS", quote(4.12)], ["GEVO", quote(1.37)]]),
+    fetchOrderbooks: null,
     ...over,
   });
 

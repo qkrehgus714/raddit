@@ -12,6 +12,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { getDb } from "./db";
 import * as up from "./upstream";
 import type { MentionItem, SpikeQuote } from "./upstream";
+import { fetchTossOrderbooks, makeTossTokenSource, type TossBidAsk } from "./toss";
 
 export const HISTORY = {
   POLL_MS: 3_600_000,       // 1시간 — ApeWisdom 집계 구간이 수시간 단위라 그보다 짧게 돌 이유가 없다
@@ -84,12 +85,50 @@ export function saveQuoteSnap(db: DatabaseSync, ts: number, quotes: Map<string, 
 export interface CollectDeps {
   fetchMentions: (filter: string) => Promise<MentionItem[]>;
   fetchSpikeQuotes: (tickers: string[]) => Promise<Map<string, SpikeQuote>>;
+  /** 호가 공급원. 자격증명이 없으면 null — 그러면 호가 없이 시세만 쌓는다. */
+  fetchOrderbooks: ((tickers: string[]) => Promise<Map<string, TossBidAsk>>) | null;
+}
+
+/**
+ * 토스 자격증명은 선택이다. 없으면 호가 칸이 비고 나머지 수집은 그대로 돈다 —
+ * 협업자 환경이나 CI 에서 키 없이도 수집기가 떠야 한다.
+ */
+function realOrderbookFetcher(): CollectDeps["fetchOrderbooks"] {
+  const clientId = process.env.TOSS_CLIENT_ID?.trim();
+  const clientSecret = process.env.TOSS_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) {
+    console.warn("[history] TOSS_CLIENT_ID/SECRET 이 없어 호가를 수집하지 않습니다.");
+    return null;
+  }
+  const token = makeTossTokenSource({ clientId, clientSecret });
+  const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+  return (tickers) => fetchTossOrderbooks(tickers, { fetch: globalThis.fetch, token, sleep });
 }
 
 const REAL: CollectDeps = {
   fetchMentions: (filter) => up.fetchMentions(filter),
   fetchSpikeQuotes: (tickers) => up.fetchSpikeQuotes(tickers),
+  fetchOrderbooks: realOrderbookFetcher(),
 };
+
+/**
+ * 야후 시세에 토스 호가를 얹는다.
+ *
+ * **못 받은 종목은 야후 호가로 되돌아가지 않고 null 이다.** 야후 bid/ask 는 결손만이
+ * 아니라 틀린 값을 준다 — 실측(2026-08-27 프리마켓)에서 bid>ask 역전과 47% 스프레드가
+ * 나왔다. 체결 모델에 유령 스프레드가 들어가면 그대로 가짜 손익이 되므로, 없는 값이
+ * 틀린 값보다 안전하다.
+ */
+export function applyTossBidAsk(
+  quotes: Map<string, SpikeQuote>, books: Map<string, TossBidAsk>,
+): Map<string, SpikeQuote> {
+  const EMPTY: TossBidAsk = { bid: null, ask: null, bid_size: null, ask_size: null };
+  const out = new Map<string, SpikeQuote>();
+  for (const [ticker, q] of quotes) {
+    out.set(ticker, { ...q, ...(books.get(ticker) ?? EMPTY) });
+  }
+  return out;
+}
 
 export interface CollectResult {
   ts: number;
@@ -138,7 +177,14 @@ export async function collectOnce(
   let quotes = 0;
   try {
     const map = await deps.fetchSpikeQuotes(items.map(i => i.ticker));
-    quotes = saveQuoteSnap(db, ts, map);
+    // 호가만 토스로 갈아끼운다. 200종목이 15 TPS 라 약 14초 — 1시간 격자에는 넉넉하다.
+    const books = deps.fetchOrderbooks
+      ? await deps.fetchOrderbooks([...map.keys()]).catch((e) => {
+          console.warn("[history] 토스 호가 실패 (시세는 저장됨):", e instanceof Error ? e.message : e);
+          return new Map<string, TossBidAsk>();
+        })
+      : new Map<string, TossBidAsk>();
+    quotes = saveQuoteSnap(db, ts, applyTossBidAsk(map, books));
   } catch (e) {
     // 시세만 실패 — 언급은 이미 저장됐다. 다음 주기에 다시 시도한다.
     console.warn("[history] 시세 수집 실패 (언급은 저장됨):", e instanceof Error ? e.message : e);
