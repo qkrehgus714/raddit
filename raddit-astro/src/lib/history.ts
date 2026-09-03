@@ -17,6 +17,18 @@ import { fetchTossOrderbooks, makeTossTokenSource, type TossBidAsk } from "./tos
 export const HISTORY = {
   POLL_MS: 3_600_000,       // 1시간 — ApeWisdom 집계 구간이 수시간 단위라 그보다 짧게 돌 이유가 없다
   TOP_N: 200,               // 시각당 저장할 상위 종목 수
+  /**
+   * 상위에서 밀려난 뒤에도 시세를 계속 받는 기간(일).
+   *
+   * **생존 편향을 막는 값이다.** 시세 대상을 상위 200 에 묶어 두면, 언급이 튄 뒤
+   * 관심이 식어 밀려난 종목은 며칠 뒤 종가가 통째로 사라진다. 이벤트 스터디는
+   * D 와 D+N 종가가 둘 다 있어야 수익률을 내므로 그런 종목은 표본에서 조용히
+   * 빠지고 — 관심이 식는 것과 주가가 빠지는 것은 무관하지 않다.
+   *
+   * 10 인 이유: 스터디 최장 구간이 +5 캘린더일이고, 앵커(D)는 신호 이후 첫 세션이라
+   * 금요일 저녁 신호면 월요일까지 3일이 밀린다. 3+5=8 에 연휴 여유를 더했다.
+   */
+  QUOTE_FOLLOW_DAYS: 10,
   START_DELAY_MS: 10_000,   // 기동 직후 요청 처리 방해 방지 (급등 폴러 5초와 겹치지 않게)
   FAIL_BACKOFF_MS: 600_000, // 연속 실패 시 10분
   FAIL_STREAK_MAX: 3,
@@ -53,6 +65,24 @@ export function saveMentionSnap(db: DatabaseSync, ts: number, items: MentionItem
     throw e;
   }
   return n;
+}
+
+/**
+ * 최근 `days` 일 안에 언급에 잡혔던 종목. 시세를 계속 받을 대상을 고르는 데 쓴다.
+ *
+ * 메모리 Set 이 아니라 DB 를 읽는 이유: 수집기는 서버 기동마다 새로 뜬다.
+ * 메모리에 들고 있으면 재기동할 때마다 추적 목록이 비어, 정작 그 사이 밀려난
+ * 종목을 놓친다.
+ *
+ * 경계는 닫힌 구간(`>=`)이다. 반쯤 열어 두면 "10일" 이 실제로는 9일이 된다.
+ */
+export function recentTickers(
+  db: DatabaseSync, ts: number, days: number = HISTORY.QUOTE_FOLLOW_DAYS,
+): string[] {
+  const rows = db.prepare(
+    "SELECT DISTINCT ticker FROM mention_snap WHERE ts >= ?",
+  ).all(ts - days * 86_400) as unknown as Array<{ ticker: string }>;
+  return rows.map(r => r.ticker);
 }
 
 /** 시세 스냅샷 저장. 가격이 없는 종목은 남길 값이 없으므로 건너뛴다. */
@@ -174,9 +204,15 @@ export async function collectOnce(
   const items = dedupeByTicker(all).slice(0, HISTORY.TOP_N);
   const mentions = saveMentionSnap(db, ts, items);
 
+  // 시세 대상 = 이번 회차 상위 ∪ 최근 창 안에 언급됐던 종목.
+  // 상위에 묶어 두면 밀려난 종목의 D+N 종가가 사라져 표본이 생존 편향된다.
+  // 언급은 넓히지 않는다 — 밀려난 종목의 언급이 없는 것은 결손이 아니라
+  // "언급이 적다" 는 정보 자체이고, 0 을 채워 넣으면 받은 적 없는 값을 발명하는 것이다.
+  const targets = [...new Set([...items.map(i => i.ticker), ...recentTickers(db, ts)])];
+
   let quotes = 0;
   try {
-    const map = await deps.fetchSpikeQuotes(items.map(i => i.ticker));
+    const map = await deps.fetchSpikeQuotes(targets);
     // 호가만 토스로 갈아끼운다. 200종목이 15 TPS 라 약 14초 — 1시간 격자에는 넉넉하다.
     const books = deps.fetchOrderbooks
       ? await deps.fetchOrderbooks([...map.keys()]).catch((e) => {

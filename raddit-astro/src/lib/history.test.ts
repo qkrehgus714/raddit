@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { closeDb, getDb, isDbReady } from "./db";
 import {
-  collectOnce, dedupeByTicker, hourBucket, saveMentionSnap, saveQuoteSnap,
+  collectOnce, dedupeByTicker, hourBucket, recentTickers, saveMentionSnap, saveQuoteSnap,
   type CollectDeps,
 } from "./history";
 import type { MentionItem, SpikeQuote } from "./upstream";
@@ -218,5 +218,94 @@ describe("collectOnce", () => {
     process.env.RADDIT_DB_PATH = unopenablePath();
     const r = await collectOnce(deps(), H13);
     expect(r).toMatchObject({ ts: H13 / 1000, mentions: 0, quotes: 0 });
+  });
+});
+
+describe("recentTickers — 상위에서 밀려난 종목을 계속 따라가기 위한 목록", () => {
+  const seed = (ts: number, tickers: string[]) =>
+    saveMentionSnap(getDb()!, ts, tickers.map((t, i) => mention(t, i + 1, 100 - i)));
+
+  it("추적 창 안에 언급됐던 종목을 낸다", () => {
+    const now = H13 / 1000;
+    seed(now - 3 * 86400, ["ASTS", "GEVO"]);
+    expect(recentTickers(getDb()!, now, 10).sort()).toEqual(["ASTS", "GEVO"]);
+  });
+
+  it("창 밖으로 나간 종목은 빼고 낸다", () => {
+    const now = H13 / 1000;
+    seed(now - 11 * 86400, ["OLD"]);
+    seed(now - 2 * 86400, ["NEW"]);
+    expect(recentTickers(getDb()!, now, 10)).toEqual(["NEW"]);
+  });
+
+  // 경계를 반쯤 열어 두면 "10일" 이 실제로는 9일이나 11일이 된다.
+  it("정확히 창 시작 시각에 걸친 종목은 포함한다", () => {
+    const now = H13 / 1000;
+    seed(now - 10 * 86400, ["EDGE"]);
+    expect(recentTickers(getDb()!, now, 10)).toEqual(["EDGE"]);
+  });
+
+  it("여러 시각에 거듭 등장해도 한 번만 낸다", () => {
+    const now = H13 / 1000;
+    seed(now - 3 * 86400, ["DUP"]);
+    seed(now - 2 * 86400, ["DUP"]);
+    seed(now - 1 * 86400, ["DUP"]);
+    expect(recentTickers(getDb()!, now, 10)).toEqual(["DUP"]);
+  });
+});
+
+describe("collectOnce — 생존 편향 방지", () => {
+  const deps = (over: Partial<CollectDeps> = {}): CollectDeps => ({
+    fetchMentions: async () => [mention("ASTS", 1, 100)],
+    fetchSpikeQuotes: async () => new Map([["ASTS", quote(4.12)]]),
+    fetchOrderbooks: null,
+    ...over,
+  });
+
+  /** fetchSpikeQuotes 가 실제로 어떤 티커 목록을 받았는지 붙잡는다. */
+  const capture = (over: Partial<CollectDeps> = {}) => {
+    const seen: string[][] = [];
+    const d = deps({
+      fetchSpikeQuotes: async (tickers) => { seen.push(tickers); return new Map(); },
+      ...over,
+    });
+    return { deps: d, seen };
+  };
+
+  it("상위에서 밀려난 종목도 시세 대상에 남는다", async () => {
+    const now = H13 / 1000;
+    // 3일 전에는 언급됐지만 이번 회차 상위에는 없는 종목
+    saveMentionSnap(getDb()!, now - 3 * 86400, [mention("FALLEN", 7, 40)]);
+    const c = capture();
+    await collectOnce(c.deps, H13);
+    expect(c.seen[0]).toContain("FALLEN");
+    expect(c.seen[0]).toContain("ASTS");
+  });
+
+  it("추적 창을 지나면 시세 대상에서 빠진다", async () => {
+    const now = H13 / 1000;
+    saveMentionSnap(getDb()!, now - 11 * 86400, [mention("GONE", 7, 40)]);
+    const c = capture();
+    await collectOnce(c.deps, H13);
+    expect(c.seen[0]).not.toContain("GONE");
+  });
+
+  it("상위 종목과 최근 종목이 겹쳐도 중복으로 요청하지 않는다", async () => {
+    const now = H13 / 1000;
+    saveMentionSnap(getDb()!, now - 2 * 86400, [mention("ASTS", 1, 90)]);
+    const c = capture();
+    await collectOnce(c.deps, H13);
+    expect(c.seen[0].filter(t => t === "ASTS")).toHaveLength(1);
+  });
+
+  // 시세 대상을 넓히는 것이지 언급을 발명하는 것이 아니다. 밀려난 종목의
+  // 언급이 없는 것은 결손이 아니라 "언급이 적다" 는 정보 자체다.
+  it("언급 저장은 여전히 이번 회차 상위 종목만", async () => {
+    const now = H13 / 1000;
+    saveMentionSnap(getDb()!, now - 3 * 86400, [mention("FALLEN", 7, 40)]);
+    const r = await collectOnce(deps(), H13);
+    expect(r.mentions).toBe(1);
+    const rows = getDb()!.prepare("SELECT ticker FROM mention_snap WHERE ts = ?").all(now) as any[];
+    expect(rows.map(x => x.ticker)).toEqual(["ASTS"]);
   });
 });
