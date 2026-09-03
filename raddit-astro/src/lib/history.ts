@@ -30,8 +30,22 @@ export const HISTORY = {
    */
   QUOTE_FOLLOW_DAYS: 10,
   START_DELAY_MS: 10_000,   // 기동 직후 요청 처리 방해 방지 (급등 폴러 5초와 겹치지 않게)
-  FAIL_BACKOFF_MS: 600_000, // 연속 실패 시 10분
-  FAIL_STREAK_MAX: 3,
+  /**
+   * 정시에서 이만큼 지난 뒤 수집한다.
+   *
+   * 0 으로 두면 시계 오차나 스케줄러 지연으로 직전 시간대에 떨어질 수 있다.
+   * `hourBucket` 이 내림하므로 그러면 같은 버킷을 두 번 쓰고 다음 버킷은 빈다.
+   */
+  HOUR_OFFSET_MS: 30_000,
+  /**
+   * 실패 후 첫 재시도까지. 연속 실패마다 배로 늘어난다(5·10·20분).
+   *
+   * **정상 주기보다 짧아야 의미가 있다.** 이 값은 `spike.ts` 에서 그대로 옮겨온
+   * 10분이었는데, 거기서는 폴링이 90초라 10분이 진짜 백오프였다. 여기서는 주기가
+   * 1시간이라 10분은 오히려 더 촘촘한 값이고, 게다가 `failStreak >= 3` 에서만
+   * 걸려서 1~2회 실패에는 재시도가 아예 없었다. 그 시각 버킷은 영구 손실됐다.
+   */
+  FAIL_RETRY_MS: 300_000,
 } as const;
 
 /**
@@ -232,6 +246,25 @@ export async function collectOnce(
 // ensureSpikeWatch 와 같은 모양을 유지한다. 두 폴러가 다르게 생기면 읽는 사람이
 // 매번 둘을 비교해야 한다.
 
+/**
+ * 다음 수집까지 기다릴 시간.
+ *
+ * **경과 시간이 아니라 절대 시각에 맞춘다.** 예전에는 수집이 끝난 뒤
+ * `setTimeout(tick, POLL_MS)` 를 걸어서 주기가 "1시간 + 수집 시간" 이었다.
+ * 실측 62.3분/회로 하루 55분씩 밀렸고, 밀림이 1시간을 넘는 순간 정시 버킷 하나가
+ * 통째로 건너뛰어졌다. `hourBucket` 이 정시로 내림하므로 격자에서 밀리는 것은
+ * 그대로 결손이 된다.
+ *
+ * 실패했으면 다음 정시까지 기다리지 않고 **같은 버킷 안에서** 다시 시도한다.
+ * 다만 재시도가 정시를 넘어가면 다음 버킷만 늦출 뿐이라 거기서 잘라낸다.
+ */
+export function nextDelayMs(failStreak: number, nowMs: number): number {
+  const toNextTick = HISTORY.POLL_MS - (nowMs % HISTORY.POLL_MS) + HISTORY.HOUR_OFFSET_MS;
+  if (failStreak <= 0) return toNextTick;
+  const retry = HISTORY.FAIL_RETRY_MS * 2 ** (failStreak - 1);
+  return Math.min(retry, toNextTick);
+}
+
 let failStreak = 0;
 
 /** 수집기 기동 — 멱등. 미들웨어가 요청마다 부르지만 globalThis 가드로 1회만. */
@@ -241,10 +274,9 @@ export function ensureHistoryCollect(): void {
   if (process.env.HISTORY_COLLECT === "0") return;
   if (!getDb()) return; // 저장소가 없으면 아예 켜지 않는다 (경고는 getDb 가 이미 남겼다)
   g.__radditHistoryCollect = true;
-  console.log("[history] 이력 수집 시작 (1시간 간격)");
+  console.log("[history] 이력 수집 시작 (매시 정시)");
 
   const tick = async () => {
-    let delay: number = HISTORY.POLL_MS;
     try {
       const r = await collectOnce();
       failStreak = 0;
@@ -252,9 +284,8 @@ export function ensureHistoryCollect(): void {
     } catch (e) {
       failStreak++;
       console.error(`[history] 수집 실패 (${failStreak}연속):`, e instanceof Error ? e.message : e);
-      if (failStreak >= HISTORY.FAIL_STREAK_MAX) delay = HISTORY.FAIL_BACKOFF_MS;
     }
-    setTimeout(tick, delay).unref?.();
+    setTimeout(tick, nextDelayMs(failStreak, Date.now())).unref?.();
   };
   setTimeout(tick, HISTORY.START_DELAY_MS).unref?.();
 }

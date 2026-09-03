@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { closeDb, getDb, isDbReady } from "./db";
 import {
-  collectOnce, dedupeByTicker, hourBucket, recentTickers, saveMentionSnap, saveQuoteSnap,
-  type CollectDeps,
+  collectOnce, dedupeByTicker, HISTORY, hourBucket, nextDelayMs, recentTickers,
+  saveMentionSnap, saveQuoteSnap, type CollectDeps,
 } from "./history";
 import type { MentionItem, SpikeQuote } from "./upstream";
 
@@ -307,5 +307,62 @@ describe("collectOnce — 생존 편향 방지", () => {
     expect(r.mentions).toBe(1);
     const rows = getDb()!.prepare("SELECT ticker FROM mention_snap WHERE ts = ?").all(now) as any[];
     expect(rows.map(x => x.ticker)).toEqual(["ASTS"]);
+  });
+});
+
+describe("nextDelayMs — 폴러가 정시 격자에서 밀리지 않게 한다", () => {
+  const MIN = 60_000;
+  /** 정시에서 m 분 s 초 지난 시각 */
+  const past = (m: number, s = 0) => H13 + m * MIN + s * 1000;
+
+  // 이게 이 함수의 존재 이유다. 예전 코드는 수집이 끝난 뒤 setTimeout(POLL_MS) 를
+  // 걸어서 주기가 "1시간 + 수집 시간" 이 됐다. 실측 62.3분/회, 하루 55분씩 밀렸고
+  // 밀림이 1시간을 넘는 순간 정시 버킷 하나가 통째로 건너뛰어졌다.
+  it("성공 뒤에는 수집이 얼마나 걸렸든 다음 정시에 맞춘다", () => {
+    expect(nextDelayMs(0, past(2, 18))).toBe(HOUR - (2 * MIN + 18_000) + HISTORY.HOUR_OFFSET_MS);
+    expect(nextDelayMs(0, past(46))).toBe(HOUR - 46 * MIN + HISTORY.HOUR_OFFSET_MS);
+  });
+
+  it("어느 시각에 끝나든 다음 발동은 같은 정시 오프셋에 떨어진다", () => {
+    for (const m of [0, 3, 17, 46, 59]) {
+      const fireAt = past(m) + nextDelayMs(0, past(m));
+      expect((fireAt - H13) % HOUR).toBe(HISTORY.HOUR_OFFSET_MS);
+    }
+  });
+
+  it("정시 직후에 끝나도 같은 시각을 두 번 수집하지 않는다", () => {
+    const fireAt = past(0, 5) + nextDelayMs(0, past(0, 5));
+    expect(hourBucket(fireAt)).toBe(hourBucket(H13 + HOUR));
+  });
+
+  // 예전 코드는 failStreak >= 3 에서만 백오프를 걸었는데, 그 백오프(10분)가 정상
+  // 주기(1시간)보다 짧았다. 그래서 1~2회 실패에는 재시도가 아예 없었고 그 시각
+  // 버킷이 영구 손실됐다. 실제로 09-01 09시가 그렇게 비었다.
+  it("첫 실패는 같은 시각 버킷 안에서 곧 재시도한다", () => {
+    const d = nextDelayMs(1, past(2));
+    expect(d).toBe(HISTORY.FAIL_RETRY_MS);
+    expect(hourBucket(past(2) + d)).toBe(hourBucket(H13));
+  });
+
+  it("연속 실패마다 재시도 간격이 배로 늘어난다", () => {
+    expect(nextDelayMs(1, past(0))).toBe(HISTORY.FAIL_RETRY_MS);
+    expect(nextDelayMs(2, past(0))).toBe(HISTORY.FAIL_RETRY_MS * 2);
+    expect(nextDelayMs(3, past(0))).toBe(HISTORY.FAIL_RETRY_MS * 4);
+  });
+
+  // 재시도가 정시를 넘어가면 다음 버킷을 늦추기만 하고 얻는 게 없다.
+  it("재시도는 다음 정시를 넘지 않는다", () => {
+    const d = nextDelayMs(5, past(58));
+    expect(d).toBe(HOUR - 58 * MIN + HISTORY.HOUR_OFFSET_MS);
+  });
+
+  it("어떤 입력에도 양수를 돌려준다 — 0 이나 음수면 폴러가 폭주한다", () => {
+    for (const streak of [0, 1, 2, 3, 10]) {
+      for (const m of [0, 1, 30, 59]) {
+        for (const s of [0, 30, 59]) {
+          expect(nextDelayMs(streak, past(m, s))).toBeGreaterThan(0);
+        }
+      }
+    }
   });
 });
