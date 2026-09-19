@@ -16,7 +16,19 @@ import { fetchTossOrderbooks, makeTossTokenSource, type TossBidAsk } from "./tos
 
 export const HISTORY = {
   POLL_MS: 3_600_000,       // 1시간 — ApeWisdom 집계 구간이 수시간 단위라 그보다 짧게 돌 이유가 없다
-  TOP_N: 200,               // 시각당 저장할 상위 종목 수
+  /**
+   * 시각당 저장할 상위 종목 수. 3000 = `fetchMentions` 의 페이지 상한(30 × 100)이라
+   * 사실상 **ApeWisdom 이 준 전부**다.
+   *
+   * 원래 200 이었다. 2026-09-19 실측으로 all-stocks 가 926종목인데 그중 $5 미만 114개 중
+   * 92개가 200위 밖이었다 — 매시간 받아 놓고 버리고 있었다. 저가주 가설(radbot sub5·
+   * sub1)을 검증하려면 그쪽이 필요하다. radbot 의 대조군과 ② 스터디는 `universeTopN: 200`
+   * 으로 예전 모집단을 그대로 본다.
+   *
+   * 깊은 순위는 언급수 중앙값이 1회라 증가율이 노이즈다. 그 필터는 수집이 아니라 radbot
+   * 진입 조건(`minMentions`)에서 건다 — 수집 단계에서 버리면 되살릴 수 없다.
+   */
+  TOP_N: 3000,
   /**
    * 상위에서 밀려난 뒤에도 시세를 계속 받는 기간(일).
    *
@@ -227,7 +239,7 @@ export async function collectOnce(
   let quotes = 0;
   try {
     const map = await deps.fetchSpikeQuotes(targets);
-    // 호가만 토스로 갈아끼운다. 200종목이 15 TPS 라 약 14초 — 1시간 격자에는 넉넉하다.
+    // 호가만 토스로 갈아끼운다. 15 TPS 라 1,000종목이면 약 70초 — 1시간 격자에는 넉넉하다.
     const books = deps.fetchOrderbooks
       ? await deps.fetchOrderbooks([...map.keys()]).catch((e) => {
           console.warn("[history] 토스 호가 실패 (시세는 저장됨):", e instanceof Error ? e.message : e);

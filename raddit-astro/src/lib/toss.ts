@@ -15,7 +15,7 @@
 
 const BASE = "https://openapi.tossinvest.com";
 
-/** MARKET_DATA 그룹은 15 TPS. 200 종목이면 약 14초 — 1시간 격자에는 넉넉하다. */
+/** MARKET_DATA 그룹은 15 TPS. 1,000 종목이면 약 70초 — 1시간 격자에는 넉넉하다. */
 const MARKET_DATA_TPS = 15;
 const MIN_INTERVAL_MS = 1000 / MARKET_DATA_TPS;
 

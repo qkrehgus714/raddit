@@ -196,21 +196,32 @@ describe("collectOnce", () => {
     ).rejects.toThrow("apewisdom down");
   });
 
+  // 2026-09-19 실측: ApeWisdom all-stocks 는 10페이지 926종목. 그중 $5 미만이 114개인데
+  // 상위 200 에는 22개뿐이다 — 나머지 92개를 매시간 받아 놓고 버리고 있었다.
+  it("ApeWisdom 이 준 목록을 전부 저장한다 (실측 926종목)", async () => {
+    const all = Array.from({ length: 926 }, (_, i) => mention(`T${i}`, i + 1, 926 - i));
+    const r = await collectOnce(deps({ fetchMentions: async () => all }), H13);
+    expect(r.mentions).toBe(926);
+  });
+
   it("상위 TOP_N 개까지만 저장한다", async () => {
-    const many = Array.from({ length: 400 }, (_, i) => mention(`T${i}`, i + 1, 400 - i));
+    const n = HISTORY.TOP_N + 200;
+    const many = Array.from({ length: n }, (_, i) => mention(`T${i}`, i + 1, n - i));
     const r = await collectOnce(deps({ fetchMentions: async () => many }), H13);
-    expect(r.mentions).toBe(200);
+    expect(r.mentions).toBe(HISTORY.TOP_N);
   });
 
   it("중복 티커가 와도 보고한 수와 저장된 행 수가 일치한다", async () => {
-    // 실제로 겪은 상황: 상위 200 안에 같은 티커가 두 번 들어와 196행만 남았다
-    const many = Array.from({ length: 400 }, (_, i) => mention(`T${i}`, i + 1, 400 - i));
-    many.splice(50, 0, mention("T3", 51, 120), mention("T7", 52, 110)); // 중복 2건 주입
+    // 실제로 겪은 상황: 상위 200 안에 같은 티커가 두 번 들어와 196행만 남았다.
+    // 중복을 자르기 **전에** 걸러야 TOP_N 이 그보다 적어지지 않는다.
+    const n = HISTORY.TOP_N + 200;
+    const many = Array.from({ length: n }, (_, i) => mention(`T${i}`, i + 1, n - i));
+    many.splice(50, 0, mention("T3", 51, n - 50), mention("T7", 52, n - 51)); // 중복 2건 주입
     const r = await collectOnce(deps({ fetchMentions: async () => many }), H13);
     const db = getDb()!;
     const rows = db.prepare("SELECT COUNT(*) c FROM mention_snap").get() as any;
-    expect(r.mentions).toBe(200);
-    expect(rows.c).toBe(200); // 중복을 미리 걸렀으므로 어긋나지 않는다
+    expect(r.mentions).toBe(HISTORY.TOP_N);
+    expect(rows.c).toBe(HISTORY.TOP_N); // 중복을 미리 걸렀으므로 어긋나지 않는다
   });
 
   it("DB 를 못 열면 조용히 건너뛴다 — 예외 없음", async () => {
