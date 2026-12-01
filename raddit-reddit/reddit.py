@@ -31,12 +31,17 @@ _last_req = 0.0
 
 
 def _throttle() -> None:
-    """Reddit 요청 직전에 호출 — 직전 요청으로부터 _MIN_INTERVAL 보다 짧으면 대기."""
+    """Reddit 요청 직전에 호출 — 다음 빈 슬롯을 예약하고 그 시각까지 대기.
+
+    _last_req 에는 "이 요청이 실제로 나갈 시각"을 넣는다. 지금 시각을 넣으면
+    대기 중인 요청들이 모두 같은 시각에 풀려 직렬화가 깨진다.
+    """
     global _last_req
     with _req_lock:
         now = time.monotonic()
-        wait = _MIN_INTERVAL - (now - _last_req)
-        _last_req = time.monotonic()
+        slot = max(now, _last_req + _MIN_INTERVAL)
+        _last_req = slot
+        wait = slot - now
     if wait > 0:
         time.sleep(wait)
 
