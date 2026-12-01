@@ -419,7 +419,10 @@ export async function getShortData(ticker: string): Promise<ShortPayload> {
       generated_at: kstTime(),
     };
   }, {
-    // 격주 데이터라 성공은 길게(12h), 실패는 짧게 캐시해 곧 재시도
-    ttlFor: v => (v.error ? 60_000 : 12 * 3600_000),
+    // 격주 데이터라 성공은 길게(12h), 실패는 짧게 캐시해 곧 재시도.
+    // FINRA 만 실패한 경우(Yahoo 성공 → error 는 null)도 짧게 — 그러지 않으면
+    // daily:null 이 12시간 고정된다. 방금 compute 가 getFinraShortMap() 을 거쳤으므로
+    // peek 값이 null 이면 이번 결과는 FINRA 결손이다 (종목이 맵에 없는 경우와 구분).
+    ttlFor: v => (v.error || peekFinraShortMap() == null ? 60_000 : 12 * 3600_000),
   });
 }
