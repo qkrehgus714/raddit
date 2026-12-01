@@ -6,6 +6,8 @@
  * 2. stale-while-revalidate: TTL이 지나도 stale 허용 구간 안이면 옛 값을 즉시
  *    반환하고 갱신은 백그라운드로 돌린다 — 사용자는 느린 응답을 기다리지 않는다.
  * 3. stale-if-error: 갱신이 실패하면(업스트림 장애) 갖고 있던 옛 값으로 버틴다.
+ *    단, staleUntil + staleIfErrorMs(기본 1시간)를 넘긴 값은 버리고 에러를 던진다 —
+ *    며칠 묵은 데이터를 200으로 내보내지 않기 위해서다.
  *
  * 서버리스(Vercel)에서는 웜 인스턴스 안에서만 유효하다. 인스턴스를 넘나드는
  * 캐시는 라우트의 CDN 캐시 헤더(s-maxage)와 Next 데이터 캐시(fetch revalidate)가 맡는다.
@@ -25,6 +27,7 @@ export class TtlCache<T> {
     private defaultTtlMs: number,
     private staleMs = 0,
     private maxEntries = 300,
+    private staleIfErrorMs = 3600_000, // 갱신 실패 시 staleUntil 이후로 옛 값을 버티는 상한
   ) {}
 
   async getOrCompute(
@@ -48,7 +51,8 @@ export class TtlCache<T> {
     try {
       return await refresh;
     } catch (err) {
-      if (hit) return hit.value; // stale-if-error: 만료된 값이라도 장애 응답보다는 낫다
+      // stale-if-error: 만료된 값이라도 장애 응답보다는 낫다 — 단 상한까지만
+      if (hit && Date.now() < hit.staleUntil + this.staleIfErrorMs) return hit.value;
       throw err;
     }
   }
