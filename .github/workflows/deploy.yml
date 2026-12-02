@@ -78,7 +78,7 @@ jobs:
           B="raddit-${{ steps.env.outputs.env }}-${GITHUB_SHA}.tgz"
           mkdir -p bundle/web bundle/reddit
           cp -r raddit-astro/dist raddit-astro/node_modules raddit-astro/package.json bundle/web/
-          cp raddit-reddit/app.py raddit-reddit/reddit.py raddit-reddit/requirements.txt bundle/reddit/
+          cp raddit-reddit/*.py raddit-reddit/requirements.txt bundle/reddit/
           tar -czf "$B" -C bundle web reddit
           ls -lh "$B"
           echo "name=$B" >> "$GITHUB_OUTPUT"

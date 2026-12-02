@@ -1,78 +1,51 @@
 """
-Reddit 게시물 수집 — stdlib urllib 기반.
+레딧 게시물 — Arctic Shift 아카이브 클라이언트와 파싱·티커 매칭.
 
-★ 핵심: requests/httpx가 아니라 표준 라이브러리 urllib를 쓴다.
-2026년 Reddit은 TLS 핸드셰이크 지문으로 클라이언트를 식별해 차단하는데,
-stdlib urllib의 TLS 지문은 현재 통과한다 (이슈 #13 실측: 200, 15건).
-requests로 바꾸면 지문이 달라져 차단될 수 있으므로 절대 바꾸지 말 것.
+레딧은 2026-11 이후 비로그인 RSS/JSON 접근을 막았다(서버·가정용 IP 모두 404/429).
+그래서 공개 아카이브 Arctic Shift(arctic-shift.photon-reddit.com)에서 서브레딧별
+최신 글 목록을 받아 로컬 DB에 쌓고, 티커 조회는 DB에서만 한다(collector.py, store.py).
+
+★ 키워드 검색(title=/query=)은 쓰지 않는다. 활발한 서브레딧에서는 대부분 422로
+거절된다(실측 성공률 22%). "최신 글 목록 + 로컬 필터"만 안정적이다.
 """
 from __future__ import annotations
 
+import json
 import re
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
-from datetime import datetime
+from typing import Callable, Optional
 
-# Reddit 은 연속 요청에 429(Too Many Requests) 를 건넨다. TLS 지문 차단(403)은
-# 아니므로, 잠시 대기 후 재시도하면 통과한다. 운영 환경에선 Next.js 쪽 10분
-# 캐시로 실제 호출이 드물어 한계에 닿기 어렵지만, 버스트 시 폴백용으로 둔다.
-_MAX_RETRIES = 3
-_RETRY_BASE = 1.5  # 초 (지수 백오프 베이스)
-
-# 동시·연속 요청을 Reddit 이 429 로 막으므로, 전역 최소 간격으로 직렬화한다.
-# uvicorn 은 동기 엔드포인트를 스레드풀에서 돌리므로 락이 필요하다.
-_MIN_INTERVAL = 2.0  # 초 — Reddit 요청 간 최소 간격
-_req_lock = threading.Lock()
-_last_req = 0.0
-
-
-def _throttle() -> None:
-    """Reddit 요청 직전에 호출 — 다음 빈 슬롯을 예약하고 그 시각까지 대기.
-
-    _last_req 에는 "이 요청이 실제로 나갈 시각"을 넣는다. 지금 시각을 넣으면
-    대기 중인 요청들이 모두 같은 시각에 풀려 직렬화가 깨진다.
-    """
-    global _last_req
-    with _req_lock:
-        now = time.monotonic()
-        slot = max(now, _last_req + _MIN_INTERVAL)
-        _last_req = slot
-        wait = slot - now
-    if wait > 0:
-        time.sleep(wait)
-
-# 레딧 JSON API는 비로그인 요청을 403으로 차단하지만 RSS 검색 피드는 (현재) 열려 있다.
-REDDIT_SEARCH_SUBS = "pennystocks+wallstreetbets+stocks+investing+Shortsqueeze+smallstreetbets"
-REDDIT_RSS_URL = (
-    "https://www.reddit.com/r/{subs}/search.rss"
-    "?q={q}&restrict_sr=on&sort=new&t=month&limit={limit}"
+ARCHIVE_URL = "https://arctic-shift.photon-reddit.com/api/posts/search"
+SUBREDDITS = (
+    "pennystocks",
+    "wallstreetbets",
+    "stocks",
+    "investing",
+    "Shortsqueeze",
+    "smallstreetbets",
 )
-BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-)
-_TIMEOUT = 15  # 초
+# 무료 서비스 예의: 누가 보내는지 알 수 있는 UA
+USER_AGENT = "raddit-reddit/0.2 (+https://github.com/qkrehgus714/raddit)"
+_TIMEOUT = 20  # 초 — 수집 스레드에서만 쓰므로 RPC 응답 시간과 무관
+_RETRIES_422 = 2  # 422("Timeout. Maybe slow down a bit")는 짧게 재시도
+_RETRY_WAIT = 3.0  # 초
 
-_ATOM_NS = {"a": "http://www.w3.org/2005/Atom"}
-
-
-def _retry_after(exc: urllib.error.HTTPError, attempt: int) -> float:
-    """429 응답의 Retry-After 헤더(초) 를 우선, 없으면 지수 백오프."""
-    header = exc.headers.get("Retry-After") if exc.headers else None
-    if header:
-        try:
-            return float(header)
-        except ValueError:
-            pass
-    return _RETRY_BASE * (2 ** attempt)
+_REMOVED_TEXT = {"[removed]", "[deleted]"}
 
 
-class RedditError(Exception):
-    """Reddit 호출 실패 — 상위(RPC 레이어)에서 502로 매핑."""
+class ArchiveError(Exception):
+    """아카이브 호출 실패 — 수집 주기의 해당 서브레딧만 건너뛴다."""
+
+
+class RateLimited(ArchiveError):
+    """429 — 이번 수집 주기를 멈추고 다음 주기로 넘긴다."""
+
+    def __init__(self, reset: Optional[float]):
+        super().__init__(f"rate limited (reset={reset})")
+        self.reset = reset
 
 
 _TICKER_RE_CACHE: dict[str, re.Pattern[str]] = {}
@@ -92,66 +65,90 @@ def _title_has_ticker(title: str, ticker: str) -> bool:
     return pat.search(title or "") is not None
 
 
-def fetch_reddit_posts(ticker: str, limit: int = 15) -> list[dict]:
-    """주식 서브레딧들에서 티커를 검색한 최근 1개월 게시물 (Atom 피드 파싱)."""
-    ticker = (ticker or "").strip().upper()
-    if not ticker:
-        raise RedditError("ticker 가 비어 있습니다")
-
-    url = REDDIT_RSS_URL.format(
-        subs=REDDIT_SEARCH_SUBS,
-        q=urllib.parse.quote(f'"{ticker}"'),
-        limit=limit,
+def _is_removed(raw: dict) -> bool:
+    return (
+        (raw.get("selftext") or "").strip() in _REMOVED_TEXT
+        or bool(raw.get("removed_by_category"))
+        or raw.get("author") == "[deleted]"
+        or (raw.get("title") or "").strip().lower() in {"[deleted by user]", "[removed]", "[deleted]"}
     )
-    req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA})
-    body = b""
-    for attempt in range(_MAX_RETRIES + 1):
-        _throttle()
+
+
+def _items(data: dict) -> list[dict]:
+    return [x for x in (data or {}).get("data") or [] if isinstance(x, dict)]
+
+
+def removed_ids(data: dict) -> list[str]:
+    """응답 안에서 삭제·제거 표시된 글의 id — 이미 저장된 글을 지우는 데 쓴다."""
+    return [str(x["id"]) for x in _items(data) if x.get("id") and _is_removed(x)]
+
+
+def parse_posts(data: dict) -> list[dict]:
+    """Arctic Shift 응답 → [{id, title, subreddit, created_utc, url}] (삭제 글 제외).
+
+    Arctic Shift 의 `url` 은 외부 링크(이미지 등)라 쓰지 않고 permalink 로 만든다.
+    """
+    out: list[dict] = []
+    for raw in _items(data):
+        pid, title, sub, ts = raw.get("id"), raw.get("title"), raw.get("subreddit"), raw.get("created_utc")
+        if not pid or not title or not sub or isinstance(ts, bool):
+            continue
+        try:
+            ts = int(ts)
+        except (TypeError, ValueError):
+            continue
+        if _is_removed(raw):
+            continue
+        permalink = raw.get("permalink") or f"/r/{sub}/comments/{pid}/"
+        out.append({
+            "id": str(pid),
+            "title": str(title),
+            "subreddit": str(sub),
+            "created_utc": ts,
+            "url": "https://www.reddit.com" + permalink,
+        })
+    return out
+
+
+def _reset_seconds(exc: urllib.error.HTTPError) -> Optional[float]:
+    h = exc.headers.get("X-RateLimit-Reset") if exc.headers else None
+    try:
+        return float(h) if h else None
+    except ValueError:
+        return None
+
+
+def fetch_page(
+    subreddit: str,
+    after: int,
+    before: Optional[int],
+    limit: int = 100,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict:
+    """서브레딧 최신 글 한 페이지 (created_utc 내림차순, after < t < before)."""
+    params = {"subreddit": subreddit, "sort": "desc", "limit": limit, "after": int(after)}
+    if before is not None:
+        params["before"] = int(before)
+    url = f"{ARCHIVE_URL}?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    for attempt in range(_RETRIES_422 + 1):
         try:
             with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
                 body = resp.read()
-                break
+            break
         except urllib.error.HTTPError as exc:
-            # 429 는 과도 요청 — Retry-After(초) 만큼, 또는 지수 백오프로 대기 후 재시도.
-            # 403 은 TLS/IP 차단 신호라 재시도 의미 없음 — 즉시 에러로.
-            if exc.code == 429 and attempt < _MAX_RETRIES:
-                wait = _retry_after(exc, attempt)
-                time.sleep(wait)
+            if exc.code == 429:
+                raise RateLimited(_reset_seconds(exc)) from exc
+            if exc.code == 422 and attempt < _RETRIES_422:
+                sleep(_RETRY_WAIT * (attempt + 1))
                 continue
-            raise RedditError(f"Reddit 응답 {exc.code}") from exc
+            raise ArchiveError(f"Arctic Shift 응답 {exc.code}") from exc
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-            if attempt < _MAX_RETRIES:
-                time.sleep(_RETRY_BASE * (attempt + 1))
-                continue
-            raise RedditError(f"Reddit 요청 실패: {exc}") from exc
-
+            raise ArchiveError(f"Arctic Shift 요청 실패: {exc}") from exc
     try:
-        root = ET.fromstring(body)
-    except ET.ParseError as exc:
-        raise RedditError(f"RSS 파싱 실패: {exc}") from exc
-
-    posts: list[dict] = []
-    for entry in root.findall("a:entry", _ATOM_NS):
-        link = entry.find("a:link", _ATOM_NS)
-        cat = entry.find("a:category", _ATOM_NS)
-        try:
-            ts = int(
-                datetime.fromisoformat(
-                    entry.findtext("a:updated", "", _ATOM_NS)
-                ).timestamp()
-            )
-        except ValueError:
-            ts = None
-        posts.append(
-            {
-                "title": entry.findtext("a:title", "", _ATOM_NS),
-                "url": link.get("href") if link is not None else None,
-                "subreddit": cat.get("label") if cat is not None else None,
-                "ts": ts,
-            }
-        )
-    # 이슈 #21: 검색 쿼리 결과를 title 내 대문자 티커 표기로 사후 검증한다.
-    # 일반 영어단어 티커(LOVE/SO/BIG) 의 소문자 노이즈 게시물을 제거한다.
-    posts = [p for p in posts if _title_has_ticker(p["title"], ticker)]
-    posts.sort(key=lambda p: p["ts"] or 0, reverse=True)
-    return posts
+        data = json.loads(body)
+    except ValueError as exc:
+        raise ArchiveError(f"JSON 파싱 실패: {exc}") from exc
+    if not isinstance(data, dict) or data.get("error") or data.get("data") is None:
+        raise ArchiveError(f"Arctic Shift 오류: {data.get('error') if isinstance(data, dict) else data!r}")
+    return data

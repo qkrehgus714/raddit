@@ -1,36 +1,91 @@
 """
-raddit-reddit — Reddit 게시물 수집 전용 마이크로서비스 (RPC).
+raddit-reddit — 레딧 게시물 RPC 마이크로서비스.
 
-Next.js(Vercel)는 Node(undici)의 TLS 지문이 Reddit에 차단되어 게시물을 가져오지
-못한다. 이 서비스는 stdlib urllib(TLS 지문 통과)로 Reddit RSS를 수집해 JSON으로
-돌려준다. Vercel 함수는 이 서비스를 HTTP RPC로 호출한다.
+레딧 직접 접근이 막혀(2026-11~), 공개 아카이브 Arctic Shift 에서 6개 서브레딧의
+최신 글을 주기적으로 받아 SQLite 에 쌓고(collector.py), RPC 는 DB 조회만 한다.
+외부 호출이 RPC 경로에 없으므로 응답은 수 ms 이고, 수집이 실패해도 마지막 데이터를 준다.
 
 엔드포인트
-  GET /rpc/reddit-posts?ticker=GME&limit=15  → {"ticker","posts":[...]}
-  GET /healthz                               → {"status":"ok"}
+  GET /rpc/reddit-posts?ticker=GME&limit=15  → {"ticker","posts":[{title,url,subreddit,ts}]}
+  GET /healthz                               → {"status":"ok", 수집 상태...}
 
-실행
-  uvicorn app:app --host 0.0.0.0 --port ${PORT:-8000}
-
-인증(선택) — RPC_KEY 환경변수를 설정하면 요청 헤더 X-RPC-Key 와 비교한다.
+환경변수
+  REDDIT_DB_PATH        SQLite 경로 (기본: RADDIT_DB_PATH 와 같은 디렉터리의 reddit.db,
+                        그것도 없으면 ./reddit.db)
+  REDDIT_COLLECT        1/true 면 수집 스레드 실행 (같은 서버의 환경 중 하나만 켠다)
+  REDDIT_COLLECT_PERIOD 수집 주기(초, 기본 600)
+  REDDIT_RETENTION_DAYS 보존 기간(일, 기본 30)
+  RPC_KEY               설정 시 X-RPC-Key 헤더 일치 필요
 """
 from __future__ import annotations
 
 import hmac
+import logging
 import os
+import threading
+import time
+from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, Header, HTTPException, Query
 
-from reddit import RedditError, fetch_reddit_posts
+import collector
+from store import Store
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("raddit-reddit")
+
+
+def _db_path() -> str:
+    explicit = os.environ.get("REDDIT_DB_PATH", "").strip()
+    if explicit:
+        return explicit
+    web_db = os.environ.get("RADDIT_DB_PATH", "").strip()
+    if web_db:
+        return os.path.join(os.path.dirname(web_db), "reddit.db")
+    return "reddit.db"
+
+
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+_RPC_KEY = os.environ.get("RPC_KEY", "").strip()
+COLLECT = _flag("REDDIT_COLLECT")
+PERIOD = max(60, int(os.environ.get("REDDIT_COLLECT_PERIOD", "600") or 600))
+RETENTION_DAYS = max(1, int(os.environ.get("REDDIT_RETENTION_DAYS", "30") or 30))
+STORE = Store(_db_path())
+COLLECTOR_THREAD: Optional[threading.Thread] = None
+
+
+def _collect(store: Store, subreddits) -> dict:
+    return collector.collect_once(store, subreddits, retention_days=RETENTION_DAYS)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global COLLECTOR_THREAD
+    STORE.init()
+    if COLLECT:
+        COLLECTOR_THREAD = threading.Thread(
+            target=collector.run_forever,
+            kwargs={"store": STORE, "period": PERIOD, "collect": _collect},
+            name="arctic-shift-collector",
+            daemon=True,
+        )
+        COLLECTOR_THREAD.start()
+        log.info("수집 시작: db=%s, 주기 %ds, 보존 %d일", STORE.path, PERIOD, RETENTION_DAYS)
+    else:
+        log.info("수집 꺼짐(REDDIT_COLLECT): db=%s 읽기만", STORE.path)
+    yield
+
 
 app = FastAPI(
     title="raddit-reddit",
-    description="Reddit 게시물 수집 RPC 마이크로서비스 (이슈 #13)",
-    version="0.1.0",
+    description="레딧 게시물 RPC (Arctic Shift 수집 + SQLite)",
+    version="0.2.0",
+    lifespan=lifespan,
 )
-
-_RPC_KEY = os.environ.get("RPC_KEY", "").strip()
 
 
 def _check_key(x_rpc_key: Optional[str]) -> None:
@@ -40,9 +95,20 @@ def _check_key(x_rpc_key: Optional[str]) -> None:
             raise HTTPException(status_code=401, detail="invalid RPC key")
 
 
+def _age(key: str) -> Optional[int]:
+    v = STORE.get_meta(key)
+    return int(time.time()) - int(v) if v else None
+
+
 @app.get("/healthz")
 def healthz() -> dict:
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "collect": COLLECT,
+        "posts": STORE.count(),
+        "last_success_age_s": _age("last_success"),
+        "last_attempt_age_s": _age("last_attempt"),
+    }
 
 
 @app.get("/rpc/reddit-posts")
@@ -52,9 +118,5 @@ def reddit_posts(
     x_rpc_key: Optional[str] = Header(None, alias="X-RPC-Key"),
 ) -> dict:
     _check_key(x_rpc_key)
-    try:
-        posts = fetch_reddit_posts(ticker, limit=limit)
-    except RedditError as exc:
-        # Reddit 차단(403/429 등)은 게이트웨이 오류로 — 호출측에서 폴백 처리
-        raise HTTPException(status_code=502, detail=str(exc))
-    return {"ticker": ticker.strip().upper(), "posts": posts}
+    t = ticker.strip().upper()
+    return {"ticker": t, "posts": STORE.query(t, limit=limit, retention_days=RETENTION_DAYS)}
