@@ -453,6 +453,62 @@ export async function fetchSpikeQuotes(
   return out;
 }
 
+// ── 레딧 밖 급등 (#128 P5) — Yahoo 예정 스크리너 · 일봉 종가 배치 ──
+
+const SCREENER_URL = (scrId: string, count: number) =>
+  `https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?scrIds=${encodeURIComponent(scrId)}&count=${count}`;
+
+/** 스크리너 응답 → 심볼별 SpikeQuote. quotes[] 는 v7 quote 와 같은 형식이라 파서를 그대로 쓴다. */
+export function parseScreener(raw: any): Map<string, SpikeQuote> {
+  const out = new Map<string, SpikeQuote>();
+  for (const q of raw?.finance?.result?.[0]?.quotes ?? []) {
+    if (q?.symbol) out.set(q.symbol, parseSpikeQuote(q));
+  }
+  return out;
+}
+
+/**
+ * Yahoo 예정 스크리너(day_gainers·small_cap_gainers 등). crumb 없이 응답한다(2026-12-03 실측).
+ * 레딧 무관 축의 모집단이다(D10) — 언급 상위만 보면 가격만 오른 종목을 놓친다(A-6 #3).
+ */
+export async function fetchScreener(scrId: string, count = 50): Promise<Map<string, SpikeQuote>> {
+  return parseScreener(await getJson(SCREENER_URL(scrId, count)));
+}
+
+/** spark 응답 → 심볼별 일봉 (t, c). 종가 null(진행 중인 오늘 봉 등)도 그대로 둔다. */
+export function parseSparkCloses(raw: any): Map<string, Array<{ t: number; c: number | null }>> {
+  const out = new Map<string, Array<{ t: number; c: number | null }>>();
+  for (const r of raw?.spark?.result ?? []) {
+    const resp = r?.response?.[0];
+    const ts: number[] | undefined = resp?.timestamp;
+    const closes: Array<number | null> | undefined = resp?.indicators?.quote?.[0]?.close;
+    if (!r?.symbol || !ts || !closes) continue;
+    out.set(r.symbol, ts.map((t, i) => ({ t, c: closes[i] ?? null })));
+  }
+  return out;
+}
+
+/**
+ * 여러 종목의 최근 1개월 일봉 종가를 spark 배치로 (20심볼/요청). 5거래일 변화(p5)용.
+ * 종목마다 v8 chart 를 부르면 수백 요청이 되므로 레딧 밖 급등 모집단에는 이것을 쓴다.
+ * 청크 실패는 그 청크만 비운다.
+ */
+export async function fetchDailyClosesBatch(
+  tickers: string[], chunkSize = 20,
+): Promise<Map<string, Array<{ t: number; c: number | null }>>> {
+  const out = new Map<string, Array<{ t: number; c: number | null }>>();
+  for (let i = 0; i < tickers.length; i += chunkSize) {
+    const chunk = tickers.slice(i, i + chunkSize);
+    try {
+      const url = `https://query1.finance.yahoo.com/v7/finance/spark?symbols=${encodeURIComponent(chunk.join(","))}&range=1mo&interval=1d`;
+      for (const [k, v] of parseSparkCloses(await getJson(url))) out.set(k, v);
+    } catch {
+      // 청크 실패 — 해당 종목 p5 없음
+    }
+  }
+  return out;
+}
+
 // ── 공매도 잔고 (#76) — Yahoo v10 quoteSummary, FINRA 격주 보고 기반(~2주 지연) ──
 
 const YAHOO_QUOTESUMMARY_URL = (ticker: string) =>

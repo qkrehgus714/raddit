@@ -183,6 +183,10 @@ describe("computeSignals — 1회 계산", () => {
     ]);
     const p = await computeSignals(deps({ mentions: [mention("ARQQ", 1, 1)] }), NOW * 1000);
     expect(p.unrelated.map(u => [u.ticker, u.mentions])).toEqual([["ARQQ", 1]]);
+    // 레딧 무관도 이력에 남긴다 (kind price_only, 하루 한 번)
+    expect(p.events.map(e => [e.ticker, e.kind, e.stage])).toEqual([["ARQQ", "price_only", "unrelated"]]);
+    const again = await computeSignals(deps({ mentions: [mention("ARQQ", 1, 1)] }), (NOW + 90) * 1000);
+    expect(again.events.length).toBe(1);
   });
 });
 
