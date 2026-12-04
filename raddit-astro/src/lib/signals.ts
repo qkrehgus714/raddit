@@ -14,7 +14,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { getDb, openReadOnly } from "./db";
 import * as up from "./upstream";
 import type { MentionItem, SpikeQuote } from "./upstream";
-import { checkNews, etDay, isMarketWindow } from "./spike";
+import { checkNews, etDay, getAlerts, isMarketWindow, SPIKE } from "./spike";
 import { getDaily, peekFinraShortMap } from "./services";
 
 // ── 튜닝 상수 — 임계값 조정은 여기서만 (설계 §4·§5, 결정 D1~D10) ──
@@ -271,6 +271,96 @@ export interface SignalsPayload {
   events: SignalEvent[];
 }
 
+// ── 레딧 밖 급등 (P5, 설계 §5.3) ──
+
+export interface PoolRow {
+  ticker: string;
+  quote: SpikeQuote;
+  p5: number | null;
+  source: "watch" | "screener";
+}
+
+/**
+ * 가격 급등 모집단 → 레딧 무관 목록. 조건: 가격 급등(D9: p1 ≥ 10 OR p5 ≥ 25, 평균 거래량 ≥ 50k)
+ * AND 언급 급증 등급이 없음(관찰 포함) AND 신호 목록에 없음. p1 내림차순.
+ *
+ * 설계 §5.2 의 "(M < 5 OR ratio < 1.5)" 대신 "등급 없음"을 쓴다 — 그대로 쓰면 §9 표의
+ * QBTS(M=5, ×2.3)가 어느 목록에도 들지 않는다. 이렇게 하면 네 단계가 겹치지 않게 나뉜다.
+ */
+export function pickUnrelated(
+  rows: PoolRow[],
+  ctx: {
+    mentions: Map<string, number>;
+    baseline: (ticker: string) => { value: number; src: BaselineSrc };
+    signalTickers: Set<string>;
+  },
+): UnrelatedItem[] {
+  const best = new Map<string, UnrelatedItem>();
+  for (const r of rows) {
+    if (ctx.signalTickers.has(r.ticker)) continue;
+    const p1 = p1FromQuote(r.quote);
+    if (!isPriceSpike(p1, r.p5, r.quote.avg_vol_10d)) continue;
+    const M = ctx.mentions.get(r.ticker) ?? 0;
+    if (judgeSurge(M, ctx.baseline(r.ticker).value)) continue;
+    const prev = best.get(r.ticker);
+    if (prev && prev.source === "screener") continue;
+    best.set(r.ticker, {
+      ticker: r.ticker, name: r.quote.name, price: r.quote.ext_price ?? r.quote.price,
+      p1: p1 == null ? null : round2(p1), p5: r.p5 == null ? null : round2(r.p5),
+      mentions: M, market_state: r.quote.market_state, source: r.source,
+    });
+  }
+  return [...best.values()].sort((a, b) => (b.p1 ?? -Infinity) - (a.p1 ?? -Infinity));
+}
+
+export const SCREENER = {
+  IDS: ["day_gainers", "small_cap_gainers"],
+  COUNT: 50,
+  TTL_MS: 15 * 60_000,          // D10: 15분마다 1회
+  MAX_ITEMS: 40,
+} as const;
+
+let poolCache: { at: number; rows: PoolRow[] } | null = null;
+
+/**
+ * 실제 공급원: 모집단 = 스크리너 상위 ∪ 오늘 급등 감지(spike.ts) ∪ 언급 상위 120.
+ * 모집단 시세·5일 종가는 15분 캐시한다. 신호 목록·기준선 필터는 매 회차 다시 적용한다.
+ */
+async function realUnrelatedSource(ctx: UnrelatedCtx): Promise<UnrelatedItem[]> {
+  const nowMs = ctx.nowSec * 1000;
+  if (!poolCache || nowMs - poolCache.at >= SCREENER.TTL_MS) {
+    const quotes = new Map<string, { q: SpikeQuote; source: PoolRow["source"] }>();
+    for (const id of SCREENER.IDS) {
+      try {
+        for (const [t, q] of await up.fetchScreener(id, SCREENER.COUNT)) quotes.set(t, { q, source: "screener" });
+      } catch (e) {
+        console.warn(`[signals] 스크리너 ${id} 실패:`, e instanceof Error ? e.message : e);
+      }
+    }
+    const today = etDay(ctx.nowSec);
+    const watch = new Set<string>([
+      ...getAlerts().alerts.filter(a => etDay(a.detected_at) === today).map(a => a.ticker),
+      ...[...ctx.mentions.values()].sort((a, b) => b.mentions - a.mentions).slice(0, SPIKE.WATCH_MAX).map(m => m.ticker),
+    ]);
+    const need = [...watch].filter(t => !quotes.has(t));
+    if (need.length) {
+      for (const [t, q] of await up.fetchSpikeQuotes(need)) quotes.set(t, { q, source: "watch" });
+    }
+    const closes = await up.fetchDailyClosesBatch([...quotes.keys()]);
+    poolCache = {
+      at: nowMs,
+      rows: [...quotes].map(([ticker, { q, source }]) => ({
+        ticker, quote: q, source, p5: p5FromDaily(closes.get(ticker) ?? [], today),
+      })),
+    };
+  }
+  return pickUnrelated(poolCache.rows, {
+    mentions: new Map([...ctx.mentions].map(([t, m]) => [t, m.mentions])),
+    baseline: (t) => pickBaseline(ctx.table, t, ctx.mentions.get(t)?.mentions_24h_ago),
+    signalTickers: ctx.signalTickers,
+  }).slice(0, SCREENER.MAX_ITEMS);
+}
+
 // ── 저장 (signal_event) ──
 
 /** 이벤트 기록. 같은 종목·단계·UTC 날짜는 한 번만 (UNIQUE 로 막는다). 새로 쓰였으면 true. */
@@ -318,8 +408,8 @@ let latest: SignalsPayload | null = null;
 let latestAt = 0;
 /** 응답이 이보다 오래 묵었으면 요청 때 다시 계산한다 (폴러가 꺼졌거나 밀렸을 때). */
 const MAX_AGE_MS = 120_000;
-/** 레딧 밖 급등 후보 공급원 (P5 에서 스크리너를 붙인다). 기본은 없음. */
-let unrelatedSource: ((ctx: UnrelatedCtx) => Promise<UnrelatedItem[]>) | null = null;
+/** 레딧 밖 급등 후보 공급원. 테스트는 null 이나 가짜로 갈아끼운다. */
+let unrelatedSource: ((ctx: UnrelatedCtx) => Promise<UnrelatedItem[]>) | null = (ctx) => realUnrelatedSource(ctx);
 
 export interface UnrelatedCtx {
   nowSec: number;
@@ -341,6 +431,7 @@ export function _resetSignalState(): void {
   baselineCache = null;
   latest = null;
   latestAt = 0;
+  poolCache = null;
 }
 
 let depsOverride: SignalDeps | null = null;
@@ -498,14 +589,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
     }
   }
 
-  // 4) 이벤트 이력으로 첫 포착·단계 시작·뉴스를 채운다 (재배포해도 남는다)
-  let events: SignalEvent[] = [];
-  if (db) {
-    try { events = recentEvents(db, nowSec); } catch { events = []; }
-  }
-  annotate(items, events, nowSec);
-
-  // 5) 레딧 밖 급등 (P5 공급원이 있으면)
+  // 4) 레딧 밖 급등 — 신호 목록에 든 종목은 뺀다. 하루 한 번 price_only 이벤트로 남긴다.
   let unrelated: UnrelatedItem[] = [];
   if (unrelatedSource) {
     try {
@@ -517,6 +601,25 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
       console.warn("[signals] 레딧 밖 급등 조회 실패:", e instanceof Error ? e.message : e);
     }
   }
+  if (db) {
+    for (const u of unrelated) {
+      try {
+        saveEvent(db, {
+          ticker: u.ticker, kind: "price_only", stage: "unrelated", level: null, detected_at: nowSec,
+          mentions: u.mentions, baseline: null, baseline_src: null, ratio: null,
+          price: u.price, p1: u.p1, p5: u.p5, market_state: u.market_state,
+          news: null, news_title: null, news_url: null,
+        });
+      } catch { /* 이력 저장 실패는 응답에 영향 없음 */ }
+    }
+  }
+
+  // 5) 이벤트 이력으로 첫 포착·단계 시작·뉴스를 채운다 (재배포해도 남는다)
+  let events: SignalEvent[] = [];
+  if (db) {
+    try { events = recentEvents(db, nowSec); } catch { events = []; }
+  }
+  annotate(items, events, nowSec);
 
   items.sort(compareItems);
   const sevenD = items.filter(i => i.baseline_src === "7d").length;

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "./fixtures/signals-2026-12-03.json";
 import {
   SIGNAL, accel1h, classifyStage, computeBaseline, holdLevel, isPriceSpike, judgeSurge,
-  p1FromQuote, p5FromDaily, pickBaseline, tickerFlags,
+  p1FromQuote, p5FromDaily, pickBaseline, pickUnrelated, tickerFlags,
 } from "./signals";
 
 const H = 3600;
@@ -214,4 +214,42 @@ describe("§9 픽스처 (2026-12-03, 임시 기준선) — 회귀 기준", () =>
       }
     });
   }
+});
+
+describe("pickUnrelated — 레딧 밖 급등 (D9·§5.3)", () => {
+  const q = (p1: number, over: Record<string, unknown> = {}) => ({
+    price: 10, ext_price: null, day_change_pct: p1, market_state: "REGULAR", avg_vol_10d: 1e6,
+    name: "Co", quote_type: "EQUITY", ...over,
+  });
+  const row = (ticker: string, p1: number, p5: number | null, source: "watch" | "screener" = "screener", over = {}) =>
+    ({ ticker, quote: q(p1, over) as never, p5, source });
+
+  it("가격 급등이고 언급 급증 등급이 없으면 레딧 무관", () => {
+    const out = pickUnrelated([row("ARQQ", 42.9, 88), row("QUBT", 4.9, 27), row("FLAT", 2, 3)], {
+      mentions: new Map([["ARQQ", 1], ["QUBT", 1]]), baseline: () => ({ value: 1, src: "24h" }), signalTickers: new Set(),
+    });
+    expect(out.map(u => u.ticker)).toEqual(["ARQQ", "QUBT"]); // p1 내림차순
+    expect(out[0]).toMatchObject({ mentions: 1, source: "screener", p1: 42.9, p5: 88 });
+  });
+
+  it("신호 목록에 있거나 급증 등급(관찰 포함)이 있으면 뺀다", () => {
+    const out = pickUnrelated([row("CRWD", 14, 13), row("IONQ", 20, 28)], {
+      mentions: new Map([["IONQ", 26]]), baseline: () => ({ value: 0, src: "24h" }), signalTickers: new Set(["CRWD"]),
+    });
+    expect(out).toEqual([]);
+  });
+
+  it("평균 거래량 50k 미만은 뺀다", () => {
+    const out = pickUnrelated([row("PENNY", 80, 100, "watch", { avg_vol_10d: 10_000 })], {
+      mentions: new Map(), baseline: () => ({ value: 0, src: "24h" }), signalTickers: new Set(),
+    });
+    expect(out).toEqual([]);
+  });
+
+  it("같은 티커가 두 출처에 있으면 스크리너를 남긴다", () => {
+    const out = pickUnrelated([row("VGAS", -12, 212, "watch"), row("VGAS", -12, 212, "screener")], {
+      mentions: new Map(), baseline: () => ({ value: 0, src: "24h" }), signalTickers: new Set(),
+    });
+    expect(out.map(u => [u.ticker, u.source])).toEqual([["VGAS", "screener"]]);
+  });
 });
