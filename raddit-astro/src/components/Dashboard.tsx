@@ -108,6 +108,7 @@ export default function Dashboard() {
     news_title: string | null; news_url: string | null;
     short_vol_pct: number | null;
     last_price: number | null; since_pct: number | null;
+    hits?: number; last_detected_at?: number;
   }
   const [alertRows, setAlertRows] = createSignal<AlertRow[]>([]);
   const [alertsOpen, setAlertsOpen] = createSignal<boolean | null>(null); // market_open
@@ -1187,7 +1188,9 @@ export default function Dashboard() {
           <div class="scroller">
             <table>
               <thead><tr>
-                <th>감지 시각</th><th class="left">종목</th><th>세션</th><th>상승률</th>
+                <th>감지 시각</th><th class="left">종목</th>
+                <th title="장외 세션 값은 거래량 검증이 없어 참고용입니다">세션</th>
+                <th title="15분 창 안에서 같은 세션·같은 가격 출처 기준 변화율 (하루 중 최고값)">15분 변화</th>
                 <th>거래량</th><th>숏 비중</th><th class="left">뉴스</th><th>감지가</th><th>이후 등락</th>
               </tr></thead>
               <tbody>
@@ -1204,9 +1207,13 @@ export default function Dashboard() {
                       onKeyDown={(e) => { if (e.key === "Enter") openDetail(a.ticker); }}
                     >
                       <td class="dim">{new Date(a.detected_at * 1000).toLocaleTimeString("ko-KR",
-                        { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" })}</td>
+                        { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" })}
+                        <Show when={(a.hits ?? 1) > 1}>
+                          <br /><span class="name" title="같은 거래일에 다시 감지된 횟수">오늘 {a.hits}회</span>
+                        </Show></td>
                       <td class="left"><span class="tk">{a.ticker}</span><br /><span class="name">{a.name || ""}</span></td>
-                      <td><span class="pill flat">{a.market_state === "PRE" ? "프리" : a.market_state === "REGULAR" ? "정규" : "애프터"}</span></td>
+                      <td><span class="pill flat" title={a.market_state === "REGULAR" ? "" : "장외는 참고용"}>
+                        {a.market_state === "PRE" ? "프리" : a.market_state === "REGULAR" ? "정규" : "애프터"}</span></td>
                       <td><span class="pill up">+{a.change_pct.toFixed(1)}%</span></td>
                       <td class="dim">{a.vol_ratio != null ? `×${a.vol_ratio.toFixed(1)}` : "-"}</td>
                       <td>{a.short_vol_pct != null
