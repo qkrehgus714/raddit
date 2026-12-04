@@ -383,6 +383,8 @@ export interface SpikeQuote {
   ask: number | null;
   bid_size: number | null;
   ask_size: number | null;
+  // 종목 유형 (EQUITY·ETF 등). 언급 급증 신호(#128)의 ETF 꼬리표(D7)에 쓴다.
+  quote_type: string | null;
 }
 
 /** v7 quote 응답 1건 → 급등 감지에 필요한 필드만. 세션에 따라 유효한 장외가 선택. */
@@ -406,6 +408,7 @@ export function parseSpikeQuote(q: any): SpikeQuote {
     ask: priceOrNull(q.ask),
     bid_size: q.bidSize ?? null,
     ask_size: q.askSize ?? null,
+    quote_type: q.quoteType ?? null,
   };
 }
 

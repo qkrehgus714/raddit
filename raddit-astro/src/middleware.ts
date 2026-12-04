@@ -4,13 +4,16 @@
  *
  * - ensureSpikeWatch     급등 감시 폴러 (#74, 90초)
  * - ensureHistoryCollect 언급·시세 이력 수집 (#112, 1시간)
+ * - ensureSignalWatch    언급 급증 신호 (#128, 장중 90초)
  */
 import { defineMiddleware } from "astro:middleware";
 import { ensureSpikeWatch } from "@/lib/spike";
 import { ensureHistoryCollect } from "@/lib/history";
+import { ensureSignalWatch } from "@/lib/signals";
 
 export const onRequest = defineMiddleware((_ctx, next) => {
   ensureSpikeWatch();
   ensureHistoryCollect();
+  ensureSignalWatch();
   return next();
 });

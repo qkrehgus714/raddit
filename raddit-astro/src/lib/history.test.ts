@@ -31,7 +31,7 @@ const mention = (ticker: string, rank: number, mentions: number): MentionItem =>
 const quote = (price: number, over: Partial<SpikeQuote> = {}): SpikeQuote => ({
   price, ext_price: null, volume: 1_000, avg_vol_10d: 5_000,
   market_state: "REGULAR", name: "X", day_change_pct: 1.5,
-  bid: price - 0.02, ask: price + 0.03, bid_size: 400, ask_size: 700, ...over,
+  bid: price - 0.02, ask: price + 0.03, bid_size: 400, ask_size: 700, quote_type: "EQUITY", ...over,
 });
 
 beforeEach(() => {

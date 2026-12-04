@@ -197,11 +197,13 @@ export function underCooldown(ticker: string, nowMs: number): boolean {
   return at != null && nowMs - at < SPIKE.COOLDOWN_MS;
 }
 
-/** 감지 시점 뉴스 유무 — 실패는 unknown ("없음"으로 단정하지 않는다, 스펙 참조). */
-async function checkNews(ticker: string): Promise<Pick<SpikeAlert, "news" | "news_title" | "news_url">> {
+/** 감지 시점 뉴스 유무 — 실패는 unknown ("없음"으로 단정하지 않는다, 스펙 참조). 신호(#128)도 같이 쓴다. */
+export async function checkNews(
+  ticker: string, freshSec: number = SPIKE.NEWS_FRESH_SEC,
+): Promise<Pick<SpikeAlert, "news" | "news_title" | "news_url">> {
   try {
     const items = await up.fetchNews(ticker);
-    const cutoff = Date.now() / 1000 - SPIKE.NEWS_FRESH_SEC;
+    const cutoff = Date.now() / 1000 - freshSec;
     const fresh = items
       .filter(n => n.ts != null && n.ts >= cutoff)
       .sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
