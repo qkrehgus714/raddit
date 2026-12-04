@@ -6,6 +6,7 @@
  */
 import type { Point } from "./indicators";
 import { RANGE_SPEC } from "./indicators";
+import { TtlCache } from "./cache";
 
 const APEWISDOM_URL = (filter: string, page: number) =>
   `https://apewisdom.io/api/v1.0/filter/${filter}/page/${page}`;
@@ -82,19 +83,62 @@ function apeWisdomCryptoTicker(raw: string): string {
   return raw.replace(/\.X$/i, "-USD");
 }
 
-export async function fetchMentions(filter: string, market: "stocks" | "crypto" = "stocks"): Promise<MentionItem[]> {
+interface MentionsResult {
+  items: MentionItem[];
+  missingPages: number;   // 실패한 페이지 수 — 0 이 아니면 짧게만 캐시한다
+}
+
+/**
+ * ApeWisdom 전 페이지 수집. 1페이지(총 페이지 수를 알려 주는 곳)는 실패하면 던지고,
+ * 나머지는 **받은 만큼만** 쓴다 (B-3). 예전에는 Promise.all 이라 30페이지 중 하나만
+ * 실패해도 목록 전체가 날아갔다.
+ */
+async function fetchMentionsUncached(filter: string, market: "stocks" | "crypto"): Promise<MentionsResult> {
   const first = await getJson(APEWISDOM_URL(filter, 1));
   let results: MentionItem[] = first.results ?? [];
   const pages = Math.min(Number(first.pages) || 1, 30);
-  const rest = await Promise.all(
+  const rest = await Promise.allSettled(
     Array.from({ length: pages - 1 }, (_, i) => getJson(APEWISDOM_URL(filter, i + 2))),
   );
-  for (const r of rest) results = results.concat(r.results ?? []);
+  let missingPages = 0;
+  for (const r of rest) {
+    if (r.status === "fulfilled") results = results.concat(r.value.results ?? []);
+    else missingPages++;
+  }
+  if (missingPages) {
+    console.warn(`[mentions] ${filter}: ${pages}페이지 중 ${missingPages}페이지 실패 — 받은 만큼만 사용`);
+  }
   if (market === "crypto") {
     for (const r of results) r.ticker = apeWisdomCryptoTicker(r.ticker);
   }
   results.sort((a, b) => b.mentions - a.mentions);
-  return results;
+  return { items: results, missingPages };
+}
+
+/**
+ * fetchMentions 공유 캐시 (B-3). data·hype·spike·history·signals 가 각자 부르던 것을
+ * 60초 동안 한 번으로 합친다. 일부 페이지가 빠진 결과는 10초만 캐시해 곧 다시 시도한다.
+ */
+export const MENTIONS_TTL_MS = 60_000;
+const MENTIONS_PARTIAL_TTL_MS = 10_000;
+let mentionsCache = new TtlCache<MentionsResult>(MENTIONS_TTL_MS, 60_000, 20);
+
+/** 테스트 전용 — 캐시 초기화. */
+export function _resetMentionsCache(): void {
+  mentionsCache = new TtlCache<MentionsResult>(MENTIONS_TTL_MS, 60_000, 20);
+}
+
+/**
+ * 언급 목록 (mentions 내림차순). **호출자마다 얕은 복사본을 준다** — 호출자들이
+ * 항목에 quote·themes 를 붙이므로, 공유 객체를 그대로 주면 서로의 변형이 섞인다.
+ */
+export async function fetchMentions(filter: string, market: "stocks" | "crypto" = "stocks"): Promise<MentionItem[]> {
+  const r = await mentionsCache.getOrCompute(
+    `${market}|${filter}`,
+    () => fetchMentionsUncached(filter, market),
+    { ttlFor: v => (v.missingPages ? MENTIONS_PARTIAL_TTL_MS : MENTIONS_TTL_MS) },
+  );
+  return r.items.map(it => ({ ...it }));
 }
 
 export interface Quote {
