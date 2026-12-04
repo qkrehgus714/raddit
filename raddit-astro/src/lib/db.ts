@@ -19,7 +19,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 export interface SqliteModule {
-  DatabaseSync: new (path: string) => DatabaseSync;
+  DatabaseSync: new (path: string, opts?: { readOnly?: boolean }) => DatabaseSync;
 }
 
 /**
@@ -79,6 +79,31 @@ CREATE TABLE IF NOT EXISTS quote_snap (
 
 CREATE INDEX IF NOT EXISTS idx_mention_ticker ON mention_snap(ticker, ts);
 CREATE INDEX IF NOT EXISTS idx_quote_ticker   ON quote_snap(ticker, ts);
+
+-- 언급 급증 신호 이벤트 (#128). 재배포해도 신호 이력이 남게 한다.
+-- 같은 종목·같은 단계는 UTC 하루에 한 번만 — 단계가 바뀌면 전이 이벤트로 한 번 더 남는다.
+CREATE TABLE IF NOT EXISTS signal_event (
+  id           INTEGER PRIMARY KEY,
+  ticker       TEXT    NOT NULL,
+  kind         TEXT    NOT NULL,   -- 'surge' | 'stage_change' | 'price_only'
+  stage        TEXT    NOT NULL,   -- 'early' | 'active' | 'down' | 'unrelated'
+  level        TEXT,               -- 'strong' | 'surge' | 'watch'
+  detected_at  INTEGER NOT NULL,   -- epoch sec
+  detected_day INTEGER GENERATED ALWAYS AS (detected_at / 86400) VIRTUAL,
+  mentions     INTEGER,
+  baseline     REAL,
+  baseline_src TEXT,
+  ratio        REAL,
+  price        REAL,
+  p1           REAL,
+  p5           REAL,
+  market_state TEXT,
+  news         TEXT,
+  news_title   TEXT,
+  news_url     TEXT,
+  UNIQUE (ticker, stage, detected_day)
+);
+CREATE INDEX IF NOT EXISTS idx_signal_event_at ON signal_event(detected_at);
 `;
 
 let db: DatabaseSync | null = null;
@@ -121,6 +146,28 @@ export function getDb(loader: () => SqliteModule | null = loadSqlite): DatabaseS
   }
 }
 
+/** 읽기 전용 핸들 캐시 — 경로별 1개. */
+const readOnly = new Map<string, DatabaseSync | null>();
+
+/**
+ * 다른 환경의 이력 DB 를 읽기 전용으로 연다 (D11 — dev 가 prod 이력으로 기준선을 낼 때).
+ * 스키마를 만들지 않고 쓰지도 않는다. 열 수 없으면 null 이고 실패를 기억한다.
+ */
+export function openReadOnly(path: string, loader: () => SqliteModule | null = loadSqlite): DatabaseSync | null {
+  if (readOnly.has(path)) return readOnly.get(path) ?? null;
+  const sqlite = loader();
+  let handle: DatabaseSync | null = null;
+  if (sqlite) {
+    try {
+      handle = new sqlite.DatabaseSync(path, { readOnly: true });
+    } catch (e) {
+      console.warn(`[history] 읽기 전용 이력 DB 를 열 수 없습니다 (${path}):`, e instanceof Error ? e.message : e);
+    }
+  }
+  readOnly.set(path, handle);
+  return handle;
+}
+
 export function isDbReady(loader: () => SqliteModule | null = loadSqlite): boolean {
   return getDb(loader) != null;
 }
@@ -130,4 +177,6 @@ export function closeDb(): void {
   try { db?.close(); } catch { /* 이미 닫혔으면 무시 */ }
   db = null;
   openFailed = false;
+  for (const h of readOnly.values()) { try { h?.close(); } catch { /* 무시 */ } }
+  readOnly.clear();
 }

@@ -179,7 +179,7 @@ export async function getHype(
 }
 
 /** 분석 지표 계산용 1년 일봉 (티커당 10분 캐시). */
-function getDaily(ticker: string): Promise<up.ChartData> {
+export function getDaily(ticker: string): Promise<up.ChartData> {
   return dailyCache.getOrCompute(ticker, () => up.fetchDailyChart(ticker));
 }
 

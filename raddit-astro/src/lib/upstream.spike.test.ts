@@ -7,12 +7,13 @@ describe("parseSpikeQuote", () => {
       marketState: "REGULAR", regularMarketPrice: 3.21, regularMarketVolume: 1_200_000,
       averageDailyVolume10Day: 800_000, shortName: "Acme Inc.",
       preMarketPrice: 3.05, postMarketPrice: 3.3, regularMarketChangePercent: 4.2,
-      bid: 3.20, ask: 3.22, bidSize: 500, askSize: 900,
+      bid: 3.20, ask: 3.22, bidSize: 500, askSize: 900, quoteType: "EQUITY",
     });
     expect(q).toEqual({
       price: 3.21, ext_price: null, volume: 1_200_000,
       avg_vol_10d: 800_000, market_state: "REGULAR", name: "Acme Inc.",
       day_change_pct: 4.2, bid: 3.20, ask: 3.22, bid_size: 500, ask_size: 900,
+      quote_type: "EQUITY",
     });
   });
 
@@ -32,7 +33,7 @@ describe("parseSpikeQuote", () => {
     expect(parseSpikeQuote({})).toEqual({
       price: null, ext_price: null, volume: null,
       avg_vol_10d: null, market_state: null, name: null, day_change_pct: null,
-      bid: null, ask: null, bid_size: null, ask_size: null,
+      bid: null, ask: null, bid_size: null, ask_size: null, quote_type: null,
     });
   });
 
