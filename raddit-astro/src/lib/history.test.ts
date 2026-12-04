@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { closeDb, getDb, isDbReady } from "./db";
 import {
-  collectOnce, dedupeByTicker, HISTORY, hourBucket, nextDelayMs, recentTickers,
+  collectOnce, dedupeByTicker, HISTORY, historyCollectEnabled, hourBucket, nextDelayMs, recentTickers,
   saveMentionSnap, saveQuoteSnap, type CollectDeps,
 } from "./history";
 import type { MentionItem, SpikeQuote } from "./upstream";
@@ -375,5 +375,20 @@ describe("nextDelayMs — 폴러가 정시 격자에서 밀리지 않게 한다"
         }
       }
     }
+  });
+});
+
+// D11 — 같은 서버에서 dev·prod 가 둘 다 수집하면 ApeWisdom·야후·토스 호출이 두 배가
+// 된다(감사 A-7). 수집은 명시적으로 켠 환경 하나에서만 돈다.
+describe("historyCollectEnabled — 수집은 명시적으로 켠 환경에서만", () => {
+  it("HISTORY_COLLECT=1 이면 켠다", () => {
+    expect(historyCollectEnabled({ HISTORY_COLLECT: "1" })).toBe(true);
+  });
+  it("값이 없으면 끈다 (기본 OFF)", () => {
+    expect(historyCollectEnabled({})).toBe(false);
+  });
+  it("0 이나 그 밖의 값도 끈다", () => {
+    expect(historyCollectEnabled({ HISTORY_COLLECT: "0" })).toBe(false);
+    expect(historyCollectEnabled({ HISTORY_COLLECT: "yes" })).toBe(false);
   });
 });

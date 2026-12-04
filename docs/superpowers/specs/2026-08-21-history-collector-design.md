@@ -134,7 +134,7 @@ collectOnce()
 - 기동 10초 뒤 첫 수집 (급등 폴러가 5초라 겹치지 않게)
 - 주기 `POLL_MS = 3_600_000` (1시간)
 - 연속 3회 실패 시 10분 백오프
-- `HISTORY_COLLECT=0`으로 비활성 (`SPIKE_WATCH=0`과 같은 관례)
+- **`HISTORY_COLLECT=1`일 때만 켠다** (2026-12-04 변경, D11). dev·prod가 같은 서버라 둘 다 켜면 업스트림 호출이 두 배가 된다(감사 A-7)
 - **장 시간 게이트를 두지 않는다.** 급등 감시와 다른 점이다 —
   레딧 언급은 장이 닫혀도 계속 쌓이고, 주말 언급이야말로 월요일 시초가와 붙여
   볼 가치가 있는 데이터다.
@@ -153,10 +153,15 @@ SQLite가 부담 없이 받는 규모이고 Railway 볼륨 최소 용량으로 �
 
 ## 배포
 
+> 2026-12-04 갱신: Railway가 없어지고 AWS Lightsail 한 대에서 dev·prod가 같이 돈다.
+> 아래 Railway 절차는 더 이상 쓰지 않는다.
+
 - `.gitignore`에 `data/` 추가
-- Railway 볼륨을 마운트하고 `RADDIT_DB_PATH`를 그 경로 아래로 지정
-  (**대시보드 작업이라 담당자가 직접 수행** — PR 본문에 값 명시)
-- **볼륨 설정 전에 배포돼도 앱은 정상 동작한다.** 수집기만 조용히 꺼진다.
+- DB 경로: `/etc/raddit/<env>.env`의 `RADDIT_DB_PATH=/var/lib/raddit/<env>/raddit.db`
+- **수집은 한 환경에서만 켠다** (언급 급증 설계 D11 — prod만 수집, dev는 읽기)
+  - 지금(prod가 아직 이 코드를 릴리스하기 전): `dev.env`에만 `HISTORY_COLLECT=1`
+  - main 릴리스 후 prod로 넘기는 절차는 `deploy/aws/env.example` 주석을 따른다
+- **DB를 열 수 없어도 앱은 정상 동작한다.** 수집기만 조용히 꺼진다.
 
 ## 테스트
 

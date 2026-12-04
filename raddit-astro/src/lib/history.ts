@@ -279,11 +279,22 @@ export function nextDelayMs(failStreak: number, nowMs: number): number {
 
 let failStreak = 0;
 
+/**
+ * 이 환경에서 수집을 돌릴지. **기본은 끈다 — `HISTORY_COLLECT=1` 일 때만 켠다** (D11).
+ *
+ * dev 와 prod 가 같은 Lightsail 인스턴스에서 돈다. 둘 다 수집하면 ApeWisdom·야후·토스
+ * 호출이 두 배가 되고 같은 데이터가 두 벌 쌓인다(감사 A-7). 그래서 켤 환경 하나에만
+ * 명시적으로 값을 준다. 개발자 PC 나 CI 도 값이 없으면 조용히 꺼진다.
+ */
+export function historyCollectEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.HISTORY_COLLECT === "1";
+}
+
 /** 수집기 기동 — 멱등. 미들웨어가 요청마다 부르지만 globalThis 가드로 1회만. */
 export function ensureHistoryCollect(): void {
   const g = globalThis as { __radditHistoryCollect?: boolean };
   if (g.__radditHistoryCollect) return;
-  if (process.env.HISTORY_COLLECT === "0") return;
+  if (!historyCollectEnabled()) return;
   if (!getDb()) return; // 저장소가 없으면 아예 켜지 않는다 (경고는 getDb 가 이미 남겼다)
   g.__radditHistoryCollect = true;
   console.log("[history] 이력 수집 시작 (매시 정시)");
