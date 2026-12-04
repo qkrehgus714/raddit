@@ -11,10 +11,13 @@ export const SPIKE = {
   WINDOW_MIN: 15,            // 급등 판정 구간(분)
   MIN_HISTORY_MIN: 10,       // 판정에 필요한 최소 이력(분)
   PCT_REGULAR: 3,            // 정규장 상승률 임계(%)
-  PCT_EXT: 5,                // 장외 상승률 임계(%) — 거래량 검증 불가라 상향
+  PCT_EXT: 5,                // 장외 상승률 임계(%) — EXT_ENABLED 일 때만 쓴다
+  // 장외 판정 (D8, A-6 #2). 알림의 52%가 장외였고 거래량 검증이 불가능해 저가주 호가
+  // 튐(LOOP 0.19달러 +9.7% → −20%)에 취약했다. 기본은 끈다.
+  EXT_ENABLED: false,
   VOL_RATIO: 5,              // 거래량 배율 임계 (10일 평균의 분당 환산 대비)
   MIN_AVG_VOL: 50_000,       // 초저유동성 컷 (10일 평균 주식수)
-  COOLDOWN_MS: 60 * 60_000,  // 같은 티커 재감지 금지 구간
+  COOLDOWN_MS: 60 * 60_000,  // 같은 티커 재감지 간격 (같은 날 재감지는 기존 행 갱신)
   SNAP_KEEP_MIN: 45,         // 링버퍼 보존(분)
   ALERT_KEEP_MS: 48 * 3600_000, // 알림 이력 보존
   ALERT_MAX: 200,            // 알림 이력 최대 건수
@@ -22,11 +25,33 @@ export const SPIKE = {
   WATCH_MAX: 120,            // 감시 대상 티커 수
 } as const;
 
+/** 판정 가격의 출처. 기준점과 마지막 스냅샷의 출처가 다르면 비교하지 않는다 (A-6 #1). */
+export type PriceSrc = "regular" | "pre" | "post";
+
 export interface SpikeSnapshot {
   t: number;              // epoch sec
   price: number;          // 유효가 (장외 시간엔 장외가)
   cumVol: number | null;  // 당일 누적 거래량 (regularMarketVolume)
   state: string;          // PRE·REGULAR·POST·POSTPOST·CLOSED
+  src: PriceSrc;          // price 가 어느 가격인지
+}
+
+/**
+ * 시세 1건 → 판정 가격과 출처.
+ *
+ * 예전에는 `ext_price ?? price` 로 골라 출처를 버렸다. 장외 시간에 preMarketPrice 가
+ * 있다 없다 하면 기준가가 전일 종가와 장외가 사이를 오가 가짜 급등이 잡혔다 (A-6 #1).
+ * 출처를 같이 저장해 두고 judgeSpike 가 같은 출처끼리만 비교한다.
+ */
+export function spikePrice(
+  q: { price: number | null; ext_price: number | null; market_state: string | null },
+): { price: number; src: PriceSrc } | null {
+  const state = q.market_state ?? "REGULAR";
+  if (state !== "REGULAR" && q.ext_price != null && q.ext_price > 0) {
+    return { price: q.ext_price, src: state === "PRE" ? "pre" : "post" };
+  }
+  if (q.price == null || q.price <= 0) return null;
+  return { price: q.price, src: "regular" };
 }
 
 export interface SpikeVerdict {
@@ -39,8 +64,9 @@ export interface SpikeVerdict {
 /**
  * 스냅샷 링버퍼로 급등 여부 판정.
  * 정규장: WINDOW_MIN분 상승률 ≥ PCT_REGULAR AND 거래량 배율 ≥ VOL_RATIO.
- * 장외: 상승률 ≥ PCT_EXT만 (Yahoo가 장외 거래량을 주지 않음).
+ * 장외: 기본 OFF (EXT_ENABLED). 켜면 상승률 ≥ PCT_EXT만 본다 (Yahoo가 장외 거래량을 주지 않음).
  * avg_vol_10d 미상·저유동성이면 판정하지 않는다 (스프레드 왜곡 방지).
+ * 기준점은 창 안에서 **마지막 스냅샷과 세션·가격 출처가 같은** 가장 오래된 스냅샷이다.
  */
 export function judgeSpike(
   snaps: SpikeSnapshot[], avgVol10d: number | null, nowSec: number,
@@ -48,9 +74,10 @@ export function judgeSpike(
   if (avgVol10d == null || avgVol10d < SPIKE.MIN_AVG_VOL) return null;
   const last = snaps[snaps.length - 1];
   if (!last) return null;
-  // 판정 구간 시작점: WINDOW_MIN분 내에서 가장 오래된 스냅샷
+  if (last.state !== "REGULAR" && !SPIKE.EXT_ENABLED) return null;
+  // 판정 구간 시작점: WINDOW_MIN분 내에서 last 와 세션·출처가 같은 가장 오래된 스냅샷
   const from = nowSec - SPIKE.WINDOW_MIN * 60;
-  const base = snaps.find(s => s.t >= from);
+  const base = snaps.find(s => s.t >= from && s.state === last.state && s.src === last.src);
   if (!base || base === last || !base.price) return null;
   const elapsedSec = last.t - base.t;
   if (elapsedSec < SPIKE.MIN_HISTORY_MIN * 60) return null;
@@ -99,6 +126,8 @@ export interface SpikeAlert {
   news_url: string | null;
   last_price: number | null;      // 폴러가 매 주기 갱신
   since_pct: number | null;       // 감지가 대비 현재 등락
+  hits: number;                   // 같은 ET 거래일 안의 감지 횟수 (A-6 #4)
+  last_detected_at: number;       // 마지막 감지 시각 (epoch sec)
 }
 
 export interface AlertsPayload {
@@ -118,8 +147,32 @@ export function _resetSpikeState(): void {
   alerts = [];
 }
 
-/** 알림을 최신순 이력에 추가하고 보존 기준(48h·200건)으로 트리밍. */
+/** epoch sec → 미 동부 날짜(YYYY-MM-DD). 거래일 경계는 UTC 가 아니라 ET 자정이다. */
+export function etDay(epochSec: number): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(epochSec * 1000));
+}
+
+/**
+ * 알림 기록. **한 종목은 ET 거래일당 한 행이다** (A-6 #4).
+ *
+ * 예전에는 60분 쿨다운마다 새 행이 생겨 VGAS 가 하루 7번, LAES 가 6번 떴다.
+ * 같은 날 재감지는 그 행의 최고 변화율·횟수·마지막 감지 시각만 갱신한다.
+ * 새 행은 최신순 맨 앞에 넣고 보존 기준(48h·200건)으로 트리밍한다.
+ */
 export function recordAlert(a: SpikeAlert, nowMs: number = Date.now()): void {
+  const day = etDay(a.detected_at);
+  const same = alerts.find(x => x.ticker === a.ticker && etDay(x.detected_at) === day);
+  if (same) {
+    same.hits += 1;
+    same.last_detected_at = a.detected_at;
+    if (a.change_pct > same.change_pct) {
+      same.change_pct = a.change_pct;
+      same.vol_ratio = a.vol_ratio;
+    }
+    return;
+  }
   alerts.unshift(a);
   const cutoffSec = (nowMs - SPIKE.ALERT_KEEP_MS) / 1000;
   alerts = alerts.filter(x => x.detected_at >= cutoffSec).slice(0, SPIKE.ALERT_MAX);
@@ -169,15 +222,17 @@ async function pollOnce(): Promise<void> {
   const nowMs = Date.now();
 
   for (const [ticker, q] of quotes) {
-    const price = q.ext_price ?? q.price;
-    if (price == null || price <= 0) continue;
+    const picked = spikePrice(q);
+    if (!picked) continue;
+    const { price, src } = picked;
 
     const snaps = snapsByTicker.get(ticker) ?? [];
-    snaps.push({ t: nowSec, price, cumVol: q.volume, state: q.market_state ?? "REGULAR" });
+    snaps.push({ t: nowSec, price, cumVol: q.volume, state: q.market_state ?? "REGULAR", src });
     while (snaps.length && snaps[0].t < nowSec - SPIKE.SNAP_KEEP_MIN * 60) snaps.shift();
     snapsByTicker.set(ticker, snaps);
 
-    // 기존 알림의 "감지 후 등락" 갱신 — 같은 배치 응답이라 무비용
+    // 기존 알림의 "감지 후 등락" 갱신 — 같은 배치 응답이라 무비용.
+    // 출처가 다른 가격(감지는 정규가, 지금은 장외가)과 비교해도 "이후 등락"으로는 의미가 있다.
     for (const a of alerts) {
       if (a.ticker === ticker) {
         a.last_price = price;
@@ -190,10 +245,15 @@ async function pollOnce(): Promise<void> {
     if (!verdict) continue;
 
     markAlerted(ticker, nowMs);
-    const news = await checkNews(ticker);
+    // 같은 날 이미 행이 있으면 뉴스를 다시 조회하지 않는다 — 갱신만 한다
+    const day = etDay(nowSec);
+    const known = alerts.some(a => a.ticker === ticker && etDay(a.detected_at) === day);
+    const news = known
+      ? { news: "unknown" as const, news_title: null, news_url: null }
+      : await checkNews(ticker);
     recordAlert({
       ticker, name: q.name, detected_at: nowSec, ...verdict, ...news,
-      last_price: price, since_pct: 0,
+      last_price: price, since_pct: 0, hits: 1, last_detected_at: nowSec,
     }, nowMs);
     console.log(`[spike] ${ticker} +${verdict.change_pct.toFixed(1)}% ` +
       `(${verdict.market_state}, vol×${verdict.vol_ratio?.toFixed(1) ?? "-"}, 뉴스 ${news.news})`);
