@@ -76,6 +76,7 @@ class TickerResult:
     new: int = 0
     load_s: float = 0.0
     error: Optional[str] = None
+    span_s: Optional[int] = None        # 화면에 보인 글의 (최신 - 최고) 작성 시각 차 = 덮은 시간 폭
 
 
 @dataclass
@@ -180,6 +181,9 @@ def scan_ticker(page, ticker: str, screens: int) -> tuple[TickerResult, list[dic
                 page.mouse.wheel(0, random.randint(700, 1000))
                 page.wait_for_timeout(random.randint(1800, 3500))
         res.seen = len(tweets)
+        if len(tweets) >= 2:
+            ts = [t["created_at"] for t in tweets.values()]
+            res.span_s = max(ts) - min(ts)
         return res, list(tweets.values())
     except Exception as e:  # 네트워크·타임아웃
         res.state = xparse.ERROR

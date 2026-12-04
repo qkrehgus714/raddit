@@ -26,8 +26,14 @@ def _pct(xs: list[float], q: float) -> float | None:
     return round(xs[min(len(xs) - 1, int(q * (len(xs) - 1) + 0.5))], 1)
 
 
-def summarize(rounds: list[collector.RoundResult], db_path: str, since: int) -> dict:
+def summarize(rounds: list[collector.RoundResult], db_path: str, since: int,
+              period: int = 30 * 60) -> dict:
     tick = [t for r in rounds for t in r.tickers]
+    spans = [t.span_s / 60 for t in tick if t.span_s is not None]
+    span_by_ticker: dict[str, list[float]] = {}
+    for t in tick:
+        if t.span_s is not None:
+            span_by_ticker.setdefault(t.ticker, []).append(round(t.span_s / 60, 1))
     loads = [t.load_s for t in tick if t.state == "ok"]
     errors = [{"ticker": t.ticker, "state": t.state, "error": t.error}
               for t in tick if t.state not in ("ok", "empty")]
@@ -52,6 +58,10 @@ def summarize(rounds: list[collector.RoundResult], db_path: str, since: int) -> 
         "freshness_min": {"p50": _pct(lags, 0.5), "p90": _pct(lags, 0.9),
                           "mean": round(statistics.fmean(lags), 1) if lags else None},
         "new_by_ticker": per_ticker,
+        # 종목당 화면이 덮은 시간 폭(분)과, 주기 대비 덮은 비율(1 이상이면 주기 사이 글을 다 봤다는 뜻)
+        "span_min": {"p50": _pct(spans, 0.5), "p10": _pct(spans, 0.1), "p90": _pct(spans, 0.9)},
+        "span_by_ticker_min": span_by_ticker,
+        "coverage_p50": round(min(1.0, _pct(spans, 0.5) * 60 / period), 3) if spans else None,
         "errors": errors,
         "stopped": next((r.stopped for r in rounds if r.stopped), None),
     }
@@ -73,7 +83,7 @@ def main(argv=None) -> int:
     since = int(time.time())
     rounds: list[collector.RoundResult] = []
     code = collector.run(cfg, rounds=a.rounds, on_round=rounds.append)
-    out = summarize(rounds, str(cfg.db_path()), since)
+    out = summarize(rounds, str(cfg.db_path()), since, cfg.period)
     text = json.dumps(out, ensure_ascii=False, indent=2)
     print(text)
     path = collector.data_dir() / time.strftime("measure-%Y%m%d-%H%M%S.json")

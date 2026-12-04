@@ -89,3 +89,29 @@ def test_classify():
     assert c("https://x.com/search?q=x", "", 0) == X.UNKNOWN
     # 글이 보이면 본문의 'sign in' 류 문구는 무시
     assert c("https://x.com/search?q=x", "Sign in to X", 4) == X.OK
+
+
+# 2026-12-04 로그인 상태 실측 DOM 에서 뽑은 원시 값(핸들은 익명화, textContent 기준)
+REAL_ONLY_VIEWS = {
+    "statusHref": "/user_a/status/2128862506718277862", "datetime": "2026-12-04T14:42:28.000Z",
+    "userNameText": "A\n@user_a\n\u00b7\n2m",
+    "text": "$SCPX $TSLA \n\nSpaceX fell 2.2% after Tesla's chairman said the companies had not reached a merger agreement.",
+    "groupLabel": "179 views", "likeLabel": "0 Likes. Like", "retweetLabel": "0 reposts. Repost",
+    "socialContext": None,
+}
+REAL_EMPTY_GROUP = {
+    "statusHref": "/user_b/status/2128863041492304178", "datetime": "2026-12-04T14:44:36.000Z",
+    "userNameText": "B\n@user_b\n\u00b7\n11s",
+    "text": "#BTC $100K #DYOR .. \n\n$LUNC $SOL $WIF $IOST $UNI $TSLA $NVDA $BNB $SOON",
+    "groupLabel": "", "likeLabel": "2 Likes. Like", "retweetLabel": "0 reposts. Repost",
+    "socialContext": None,
+}
+
+
+def test_real_dom_samples():
+    a = X.normalize(REAL_ONLY_VIEWS)
+    assert (a["id"], a["handle"], a["likes"], a["reposts"]) == ("2128862506718277862", "user_a", 0, 0)
+    assert a["cashtags"] == ["SCPX", "TSLA"]
+    b = X.normalize(REAL_EMPTY_GROUP)
+    assert (b["likes"], b["reposts"]) == (2, 0)  # 빈 그룹 라벨 → 버튼 라벨로 폴백
+    assert b["cashtags"] == ["LUNC", "SOL", "WIF", "IOST", "UNI", "TSLA", "NVDA", "BNB", "SOON"]

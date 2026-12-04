@@ -22,7 +22,8 @@ EXTRACT_JS = r"""
     statusHref: link ? link.getAttribute('href') : null,
     datetime: t ? t.getAttribute('datetime') : null,
     userNameText: userName ? userName.innerText : null,
-    text: text ? text.innerText : '',
+    // innerText 는 캐시태그 링크 앞뒤에 줄바꿈을 끼워 넣는다(2026-12-04 실측). textContent 를 쓴다.
+    text: text ? text.textContent : '',
     groupLabel: group ? group.getAttribute('aria-label') : null,
     likeLabel: lab('like') || lab('unlike'),
     retweetLabel: lab('retweet') || lab('unretweet'),
