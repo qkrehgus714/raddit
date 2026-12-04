@@ -304,6 +304,21 @@
   .news-badge { display: inline-block; padding: 2px 8px; border-radius: 999px;
     font-size: .78rem; color: var(--ink-2); border: 1px solid var(--line); }
   .news-badge.lead { color: var(--up); background: var(--up-soft); border-color: transparent; font-weight: 600; }
+  /* 📡 신호 탭 (#128) */
+  .sig-note { font-size: .8rem; color: var(--ink-2); margin: 10px 0 8px; padding: 0 12px; }
+  .sig-seg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; padding: 0 12px; }
+  .sig-seg button { background: var(--card); color: var(--ink-2); border: 1px solid var(--line); border-radius: 999px;
+    padding: 4px 11px; font-size: .8rem; cursor: pointer; }
+  .sig-seg button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .sig-seg .cnt { opacity: .75; margin-left: 2px; }
+  .sig-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 6px; }
+  .sig-at { margin-left: auto; }
+  .stage { display: inline-block; white-space: nowrap; font-size: .8rem; font-weight: 600; }
+  .sig-flag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; font-size: .7rem;
+    color: var(--ink-2); border: 1px solid var(--line); vertical-align: 1px; }
+  .sig-temp { color: var(--ink-3); font-style: italic; }
+  tr.sig-watch { opacity: .6; }
+  tr.sig-group td { color: var(--ink-2); font-size: .8rem; cursor: pointer; background: var(--bg); }
   .news-badge.has { color: var(--accent); background: var(--accent-soft); border-color: transparent; text-decoration: none; }
   .screener-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; padding: 12px 0; }
   .srt-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; cursor: pointer; transition: border-color .15s; }
