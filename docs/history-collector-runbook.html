@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>이력 수집기 켜기</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+  <style>
+    *,*::before,*::after { box-sizing: border-box; }
+    body { margin: 0; }
+    img, svg { max-width: 100%; }
+  </style>
+</head>
+<body>
+<style>
+  :root {
+    --ground: #F7F8FA;
+    --surface: #FFFFFF;
+    --surface-sunk: #EFF2F6;
+    --ink: #161D26;
+    --ink-muted: #5A6675;
+    --ink-faint: #8492A2;
+    --line: #DDE2E9;
+    --line-strong: #C3CBD6;
+    --keep: #0E7C86;
+    --keep-soft: #E2F1F2;
+    --lose: #B4442E;
+    --lose-soft: #FAE9E5;
+    --font-sans: "IBM Plex Sans KR", "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "IBM Plex Mono", "IBM Plex Sans KR", ui-monospace, monospace;
+    --measure: 68ch;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground: #10151B;
+      --surface: #171E26;
+      --surface-sunk: #1E2731;
+      --ink: #E6EBF1;
+      --ink-muted: #9AA7B6;
+      --ink-faint: #71808F;
+      --line: #26303B;
+      --line-strong: #37444F;
+      --keep: #3FB6BF;
+      --keep-soft: #10333A;
+      --lose: #E4795F;
+      --lose-soft: #3A211C;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --ground: #10151B;
+    --surface: #171E26;
+    --surface-sunk: #1E2731;
+    --ink: #E6EBF1;
+    --ink-muted: #9AA7B6;
+    --ink-faint: #71808F;
+    --line: #26303B;
+    --line-strong: #37444F;
+    --keep: #3FB6BF;
+    --keep-soft: #10333A;
+    --lose: #E4795F;
+    --lose-soft: #3A211C;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: clamp(2rem, 5vw, 4.5rem) clamp(1.1rem, 4vw, 2rem) 6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 3.25rem;
+  }
+
+  .masthead { display: flex; flex-direction: column; gap: 0.85rem; }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+
+  h1 {
+    margin: 0;
+    font-size: clamp(1.9rem, 5.5vw, 2.6rem);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    text-wrap: balance;
+  }
+
+  .standfirst {
+    margin: 0;
+    max-width: var(--measure);
+    font-size: 1.05rem;
+    color: var(--ink-muted);
+  }
+
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    align-self: flex-start;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--keep);
+    background: var(--keep-soft);
+    border: 1px solid var(--keep);
+    border-radius: 999px;
+    padding: 0.25rem 0.75rem;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--keep); flex: none; }
+
+  section { display: flex; flex-direction: column; gap: 1.15rem; }
+
+  h2 {
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    padding-bottom: 0.6rem;
+    border-bottom: 1px solid var(--line);
+  }
+
+  h3 { margin: 0; font-size: 1.06rem; font-weight: 600; letter-spacing: -0.01em; }
+
+  p { margin: 0; max-width: var(--measure); }
+  .muted { color: var(--ink-muted); }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    background: var(--surface-sunk);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 0.1em 0.4em;
+    white-space: nowrap;
+  }
+
+  strong { font-weight: 600; }
+
+  .values {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .values-row {
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    gap: 0.4rem 1rem;
+    padding: 0.8rem 1.05rem;
+    border-bottom: 1px solid var(--line);
+    align-items: baseline;
+  }
+  .values-row:last-child { border-bottom: 0; }
+  .values-key { font-size: 0.8rem; color: var(--ink-faint); }
+  .values-val { font-family: var(--font-mono); font-size: 0.88rem; font-weight: 500; word-break: break-all; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 1.25rem 1.35rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .note {
+    border-left: 3px solid var(--line-strong);
+    padding: 0.15rem 0 0.15rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .note.keep { border-left-color: var(--keep); }
+  .note.lose { border-left-color: var(--lose); }
+  .note-label {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+  .note.keep .note-label { color: var(--keep); }
+  .note.lose .note-label { color: var(--lose); }
+
+  figure {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 1.35rem 1.2rem 1.1rem;
+  }
+  .figscroll { overflow-x: auto; }
+  figure svg { display: block; max-width: 100%; height: auto; min-width: 32rem; }
+  figcaption { font-size: 0.85rem; color: var(--ink-muted); max-width: var(--measure); }
+
+  .dgm-box { fill: var(--surface-sunk); stroke: var(--line-strong); stroke-width: 1.2; }
+  .dgm-box-keep { fill: var(--keep-soft); stroke: var(--keep); stroke-width: 1.4; }
+  .dgm-t { font-family: var(--font-sans); font-size: 12.5px; font-weight: 500; fill: var(--ink); }
+  .dgm-s { font-family: var(--font-mono); font-size: 10.5px; fill: var(--ink-muted); }
+  .dgm-lbl { font-family: var(--font-sans); font-size: 11.5px; fill: var(--ink-faint); }
+  .dgm-keep { fill: var(--keep); font-weight: 600; }
+  .dgm-line { stroke: var(--line-strong); stroke-width: 1.3; fill: none; }
+  .dgm-line-keep { stroke: var(--keep); stroke-width: 1.5; fill: none; }
+  .ah { fill: var(--line-strong); }
+  .ah-keep { fill: var(--keep); }
+
+  .log {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    line-height: 1.85;
+    background: var(--surface-sunk);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0.9rem 1.05rem;
+    overflow-x: auto;
+    white-space: pre;
+    color: var(--ink);
+  }
+
+  .sig { display: flex; flex-direction: column; gap: 1.1rem; }
+  .sig-item { display: flex; flex-direction: column; gap: 0.45rem; }
+  .sig-head { display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; }
+  .tag {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 0.15rem 0.45rem;
+    border-radius: 3px;
+    border: 1px solid currentColor;
+    flex: none;
+  }
+  .tag.ok { color: var(--keep); }
+  .tag.bad { color: var(--lose); }
+
+  footer {
+    border-top: 1px solid var(--line);
+    padding-top: 1.1rem;
+    font-size: 0.85rem;
+    color: var(--ink-faint);
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+
+  a { color: var(--keep); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  a:focus-visible { outline: 2px solid var(--keep); outline-offset: 2px; border-radius: 2px; }
+
+  @media (max-width: 30rem) {
+    .values-row { grid-template-columns: 1fr; }
+  }
+</style>
+
+<div class="wrap">
+
+  <header class="masthead">
+    <div class="eyebrow">raddit · 자동매매 0단계</div>
+    <h1>이력 수집기 켜기</h1>
+    <p class="standfirst">
+      Railway가 아니라 <strong>이 PC에서</strong> 돕니다. 로그온하면 작업 스케줄러가 알아서
+      띄우도록 등록해 뒀으니, 평소에는 아무것도 안 하셔도 됩니다. 아래는 확인하는 법과
+      문제가 생겼을 때 볼 곳입니다.
+    </p>
+    <div class="status"><span class="dot"></span>등록·검증 완료 · 2026-08-27</div>
+  </header>
+
+  <section>
+    <h2>왜 로컬인가</h2>
+    <div class="card">
+      <p>
+        Railway 프로젝트는 <strong>협업자 계정에 있었고 지금은 내려가 있습니다.</strong>
+        운영·개발 두 주소 모두 404이고, 회원님 계정에는 프로젝트가 없습니다.
+      </p>
+      <p class="muted">
+        새로 만들려면 유료 플랜에 더해 배포 파이프라인을 다시 짜야 합니다 &mdash; 워크플로에
+        하드코딩된 프로젝트 ID, GitHub 시크릿 두 개, 서비스·환경 이름까지. 지금 목표는
+        <strong>데이터를 모으는 것</strong>이지 웹앱을 되살리는 게 아니므로 로컬로 갑니다.
+        백테스트도 이 PC에서 할 예정이라, 데이터를 옮길 일이 아예 없어지는 이점도 있습니다.
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <h2>지금 상태</h2>
+    <div class="values">
+      <div class="values-row">
+        <div class="values-key">작업 이름</div>
+        <div class="values-val">raddit-history-collector</div>
+      </div>
+      <div class="values-row">
+        <div class="values-key">트리거</div>
+        <div class="values-val">로그온 1분 뒤</div>
+      </div>
+      <div class="values-row">
+        <div class="values-key">수집 주기</div>
+        <div class="values-val">1시간 · 상위 200종목</div>
+      </div>
+      <div class="values-row">
+        <div class="values-key">DB</div>
+        <div class="values-val">raddit-astro\data\raddit.db</div>
+      </div>
+      <div class="values-row">
+        <div class="values-key">로그</div>
+        <div class="values-val">raddit-astro\data\collector.log</div>
+      </div>
+      <div class="values-row">
+        <div class="values-key">서버</div>
+        <div class="values-val">http://localhost:4321</div>
+      </div>
+    </div>
+    <p class="muted">
+      오늘 09:00 · 10:00 · 11:00 세 시각이 이미 쌓였습니다. 지금도 돌고 있습니다.
+    </p>
+  </section>
+
+  <section>
+    <h2>어떻게 깨어나는가</h2>
+    <figure>
+      <div class="figscroll">
+        <svg viewBox="0 0 720 210" role="img" aria-label="로그온 1분 뒤 작업 스케줄러가 런처 스크립트를 실행하고, 런처가 Astro 서버를 띄운 다음 스스로 첫 요청을 보내면 미들웨어가 수집기를 깨워 1시간마다 수집한다">
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path class="ah" d="M 0 1 L 9 5 L 0 9 z"/>
+            </marker>
+            <marker id="ahk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path class="ah-keep" d="M 0 1 L 9 5 L 0 9 z"/>
+            </marker>
+          </defs>
+
+          <rect class="dgm-box" x="14" y="20" width="118" height="48" rx="4"/>
+          <text class="dgm-t" x="30" y="41">로그온</text>
+          <text class="dgm-s" x="30" y="58">+1분</text>
+
+          <line class="dgm-line" x1="144" y1="44" x2="188" y2="44" marker-end="url(#ah)"/>
+
+          <rect class="dgm-box" x="200" y="20" width="150" height="48" rx="4"/>
+          <text class="dgm-t" x="216" y="41">작업 스케줄러</text>
+          <text class="dgm-s" x="216" y="58">런처 .ps1 실행</text>
+
+          <line class="dgm-line" x1="362" y1="44" x2="406" y2="44" marker-end="url(#ah)"/>
+
+          <rect class="dgm-box" x="418" y="20" width="150" height="48" rx="4"/>
+          <text class="dgm-t" x="434" y="41">Astro 서버</text>
+          <text class="dgm-s" x="434" y="58">:4321 리스닝</text>
+
+          <text class="dgm-s" x="592" y="48">여기까지는</text>
+          <text class="dgm-s" x="592" y="62">수집 안 함</text>
+
+          <path class="dgm-line-keep" d="M 493 70 L 493 100 L 275 100 L 275 126" marker-end="url(#ahk)"/>
+          <text class="dgm-lbl" x="330" y="94">런처가 스스로 첫 요청을 보낸다</text>
+
+          <rect class="dgm-box-keep" x="200" y="128" width="150" height="48" rx="4"/>
+          <text class="dgm-t" x="216" y="149">미들웨어</text>
+          <text class="dgm-s" x="216" y="166">수집기 기동</text>
+
+          <line class="dgm-line-keep" x1="362" y1="152" x2="406" y2="152" marker-end="url(#ahk)"/>
+
+          <rect class="dgm-box-keep" x="418" y="128" width="150" height="48" rx="4"/>
+          <text class="dgm-t" x="434" y="149">1시간마다 수집</text>
+          <text class="dgm-s dgm-keep" x="434" y="166">언급 200 · 시세 194</text>
+        </svg>
+      </div>
+      <figcaption>
+        Astro node standalone에는 부팅 훅이 없어서, <strong>서버를 띄우는 것만으로는 수집이
+        시작되지 않습니다.</strong> 첫 요청이 들어와야 미들웨어가 수집기를 깨웁니다. 그래서
+        런처가 서버를 띄운 뒤 스스로 요청을 한 번 보냅니다 &mdash; 이 두 가지를 한 몸으로
+        묶는 게 런처 스크립트의 존재 이유입니다.
+      </figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>확인하는 법</h2>
+    <p>수집이 되고 있는지 보려면 로그 파일을 열면 됩니다.</p>
+    <div class="log">C:\parkdohyun\raddit\raddit-astro\data\collector.log</div>
+
+    <div class="sig">
+      <div class="sig-item">
+        <div class="sig-head">
+          <span class="tag ok">정상</span>
+          <span class="muted">이런 줄이 1시간마다 늘어납니다</span>
+        </div>
+        <div class="log">[history] 이력 수집 시작 (1시간 간격)
+[history] ts=1787796000 언급 200 · 시세 194</div>
+      </div>
+
+      <div class="sig-item">
+        <div class="sig-head">
+          <span class="tag bad">서버가 안 뜸</span>
+          <span class="muted">launcher.log를 봅니다</span>
+        </div>
+        <p class="muted">
+          같은 폴더의 <code>launcher.log</code>에 원인이 한국어로 적힙니다 &mdash; 빌드 산출물이
+          없다, <code>.env</code>가 없다, 포트가 이미 쓰인다 등. 서버가 죽으면서 남긴 오류는
+          <code>collector.err.log</code>에 있습니다.
+        </p>
+      </div>
+
+      <div class="sig-item">
+        <div class="sig-head">
+          <span class="tag bad">수집 줄이 안 늘어남</span>
+          <span class="muted">워밍업이 안 된 경우</span>
+        </div>
+        <p class="muted">
+          서버는 떴는데 <code>[history]</code> 줄이 없으면 첫 요청이 안 간 겁니다. 브라우저로
+          <code>http://localhost:4321</code>을 한 번 열면 바로 깨어납니다.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>손으로 다루기</h2>
+    <div class="card">
+      <h3>지금 바로 켜기 / 끄기</h3>
+      <p class="muted">PowerShell에서:</p>
+      <div class="log">Start-ScheduledTask -TaskName raddit-history-collector
+Stop-ScheduledTask  -TaskName raddit-history-collector</div>
+      <p class="muted">
+        자동 시작 자체를 멈추려면 <code>Disable-ScheduledTask</code>, 등록을 지우려면
+        <code>Unregister-ScheduledTask</code>를 같은 이름으로 부르면 됩니다.
+      </p>
+    </div>
+
+    <div class="note lose">
+      <div class="note-label">코드를 고치면 다시 빌드해야 합니다</div>
+      <p>
+        수집기는 <code>dist\</code>의 <strong>빌드 결과물</strong>로 돕니다. 소스만 고치고
+        다시 띄우면 예전 코드가 그대로 돕니다. 고친 뒤에는:
+      </p>
+      <div class="log">cd C:\parkdohyun\raddit\raddit-astro
+npm run build</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>알아 둘 것</h2>
+    <div class="card">
+      <h3>PC가 꺼진 시간만큼 구멍이 생깁니다</h3>
+      <p class="muted">
+        Railway와 달리 24시간 돌지 않습니다. 다만 수집 주기가 1시간이라 몇 시간 빠져도
+        치명적이지 않고, 미국장을 보려면 어차피 밤에 켜두시게 됩니다. 절전·최대 절전으로
+        들어가면 멈추니, 오래 모으실 거면 전원 설정을 한 번 확인해 두세요.
+      </p>
+    </div>
+    <div class="card">
+      <h3>야후 호가는 아직 못 믿습니다</h3>
+      <p class="muted">
+        정규장 표본에서 평균 스프레드가 13.7%, 5% 초과가 35%, <strong>bid가 ask보다 큰
+        역전이 20건</strong> 나왔습니다. 실재할 수 없는 값입니다. 가격·거래량·등락률은 멀쩡하니
+        그대로 쓰고, <strong>호가는 토스증권으로 교체할 예정</strong>입니다. 집에서 허용 IP를
+        등록하시면 붙입니다.
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <h2>다음</h2>
+    <p>
+      데이터가 쌓이는 동안 나머지가 진행됩니다. 백테스트(2단계)에 쓸 만큼 모이려면
+      현실적으로 <strong>2~4주</strong>는 필요합니다.
+    </p>
+    <div class="card">
+      <h3>밤 22:30 이후 &mdash; KIS 모의투자 체결 한 사이클</h3>
+      <p class="muted">
+        지금까지는 미체결 주문 접수까지만 확인했습니다. 체결되는 가격으로 사서 잔고에
+        포지션이 잡히는지, 매도가 실제로 매도로 동작하는지를 봐야 1단계가 끝납니다.
+        모의투자는 <strong>미국 정규장에만</strong> 주문을 받습니다 &mdash; 프리마켓·애프터·주간거래
+        모두 거부됩니다.
+      </p>
+    </div>
+    <div class="card">
+      <h3>집에서 &mdash; 토스증권 호가</h3>
+      <p class="muted">
+        tossinvest.com WTS → 설정 → Open API → 허용 IP 관리에 집 IP를 등록하시면,
+        조회를 붙이고 야후와 나란히 찍어 비교합니다.
+      </p>
+    </div>
+  </section>
+
+  <footer>
+    <div>raddit 자동매매 0단계 · 이슈 #112 · PR #113</div>
+    <div>런처 scripts\start-history-collector.ps1 · 작업 raddit-history-collector</div>
+  </footer>
+
+</div>
+</body>
+</html>
