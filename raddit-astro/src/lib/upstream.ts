@@ -803,8 +803,19 @@ export async function searchSymbols(query: string): Promise<SymbolItem[]> {
 // ── SEC EDGAR (공시·재무제표·현금흐름) ──
 // 공식 무료 US-gov API. 식별 가능한 User-Agent 가이드라인 준수 (정책상 필수).
 // EDGAR 장애는 다른 패널에 영향을 주지 않는다 — services.getFundamentals 에서 격리.
-const SEC_UA = "raddit research admin@example.com";
-const secGet = (url: string) => getJson(url, { headers: { "User-Agent": SEC_UA } });
+// SEC 는 실제 연락처(메일)가 든 User-Agent 를 요구한다 — 메일 없는 UA 는 403 이다(12-07 실측).
+// 연락처는 서버 env SEC_USER_AGENT 로 넣는다(예: "raddit you@yourdomain.com"). 저장소에 개인 메일을
+// 두지 않기 위해서다. 비어 있으면 예전 자리표시자로 동작하되 한 번 경고한다(감사 C-3).
+const SEC_UA_FALLBACK = "raddit research admin@example.com";
+const SEC_UA = process.env.SEC_USER_AGENT?.trim() || SEC_UA_FALLBACK;
+let secUaWarned = false;
+const secGet = (url: string) => {
+  if (SEC_UA === SEC_UA_FALLBACK && !secUaWarned) {
+    secUaWarned = true;
+    console.warn("[sec] SEC_USER_AGENT 가 없어 자리표시자 연락처로 요청합니다. 서버 env 에 실제 연락처를 넣으세요.");
+  }
+  return getJson(url, { headers: { "User-Agent": SEC_UA } });
+};
 
 const TICKERS_URL = "https://www.sec.gov/files/company_tickers.json";
 const submissionsUrl = (cik10: string) => `https://data.sec.gov/submissions/CIK${cik10}.json`;
@@ -839,6 +850,8 @@ export interface SecFiling {
   form: string; date: string; docDesc: string | null; url: string;
 }
 export interface SecFinancials {
+  // 이름은 응답 호환을 위해 그대로 두지만 **TTM 이 아니다**(감사 B-4). 직전 회계연도(FY) 값이
+  // 우선이고, 연간 값이 없으면 최근 보고 기간 값이다. 실제 기간은 periods 에 있다.
   revenues_ttm: number | null;
   net_income_ttm: number | null;
   total_assets: number | null;
@@ -846,6 +859,8 @@ export interface SecFinancials {
   cash: number | null;            // 현금 + 단기투자
   operating_cf_ttm: number | null;
   as_of: string | null;           // 가장 최근 fact 기준일 (YYYY-MM-DD)
+  /** 기간 라벨 — "연간 · 2025-12 결산" 또는 "3개월 · ~2026-09". 값이 없으면 null. */
+  periods: { revenues: string | null; net_income: string | null; operating_cf: string | null };
 }
 export interface Fundamentals {
   cik: string | null;
@@ -860,9 +875,11 @@ const isRelevantForm = (form: string) =>
 
 /** us-gaap fact 에서 최근값 추출. preferAnnual=true 면 FY(연간) 우선(TTM 근사),
  *  FY 가 없으면 최근 end 기준. 값/단위가 없으면 null. */
+interface FactPick { end: string; val: number; start: string | null; annual: boolean }
+
 function latestFact(
   cf: any, tag: string, unit: string, preferAnnual = false,
-): { end: string; val: number } | null {
+): FactPick | null {
   const arr = cf?.facts?.["us-gaap"]?.[tag]?.units?.[unit];
   if (!Array.isArray(arr) || arr.length === 0) return null;
   const num = arr.filter((f: any) => typeof f?.val === "number");
@@ -871,23 +888,69 @@ function latestFact(
     a.end < b.end ? 1 : a.end > b.end ? -1 : (b.start ?? "").localeCompare(a.start ?? "");
   if (preferAnnual) {
     const fy = num.filter((f: any) => f.fp === "FY").sort(byEndDesc);
-    if (fy.length) return { end: fy[0].end, val: fy[0].val };
+    if (fy.length) return { end: fy[0].end, val: fy[0].val, start: fy[0].start ?? null, annual: true };
   }
   const top = num.slice().sort(byEndDesc)[0];
-  return { end: top.end, val: top.val };
+  return { end: top.end, val: top.val, start: top.start ?? null, annual: top.fp === "FY" };
+}
+
+/** 사실 하나의 기간 라벨. 연간이면 결산월, 아니면 start~end 개월 수. */
+function periodLabel(f: FactPick | null): string | null {
+  if (!f) return null;
+  const ym = f.end.slice(0, 7);
+  if (f.annual) return `연간 · ${ym} 결산`;
+  if (f.start) {
+    const [sy, sm] = f.start.split("-").map(Number);
+    const [ey, em, ed] = f.end.split("-").map(Number);
+    const months = (ey - sy) * 12 + (em - sm) + (ed >= 15 ? 1 : 0);
+    if (months > 0) return `${months}개월 · ~${ym}`;
+  }
+  return `~${ym}`;
 }
 
 /** 여러 후보 태그 중 가장 최근 end 의 fact 선택 — 'Revenues' 가 과거에만
  *  보고된 발행사(Apple 등)에서 fallback 태그의 최신값이 이기게 한다. */
 function latestAmong(
   cf: any, tags: string[], unit: string, preferAnnual = false,
-): { end: string; val: number } | null {
-  let best: { end: string; val: number } | null = null;
+): FactPick | null {
+  let best: FactPick | null = null;
   for (const tag of tags) {
     const f = latestFact(cf, tag, unit, preferAnnual);
     if (f && (!best || f.end > best.end)) best = f;
   }
   return best;
+}
+
+/** companyfacts(XBRL) → 재무 하이라이트. 사실이 하나도 없으면 null. 순수 함수 — 테스트용으로 분리. */
+export function financialsFromFacts(cf: any): SecFinancials | null {
+  // 매출/순이익: 동일 의미의 여러 us-gaap 태그 중 가장 최근 end 채택.
+  //   'Revenues' 는 Apple 등에서 과거에만 보고 — fallback 태그의 최신값이 우선.
+  const rev = latestAmong(cf,
+    ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"], "USD", true);
+  const ni = latestAmong(cf,
+    ["NetIncomeLoss", "ProfitLoss"], "USD", true);
+  const assets = latestFact(cf, "Assets", "USD", false);
+  const eps = latestFact(cf, "EarningsPerShareBasic", "USD/shares", true);
+  const cashF = latestFact(cf, "CashAndCashEquivalentsAtCarryingValue", "USD", false);
+  const stiF = latestFact(cf, "ShortTermInvestments", "USD", false);
+  const ocf = latestFact(cf, "NetCashProvidedByUsedInOperatingActivities", "USD", true);
+
+  if (rev || ni || assets || eps || cashF || ocf) {
+    const cashVal = (cashF?.val ?? 0) + (stiF?.val ?? 0);
+    const ends = [rev, ni, assets, eps, cashF, stiF, ocf]
+      .map(f => f?.end ?? "").filter(Boolean).sort();
+    return {
+      revenues_ttm: rev?.val ?? null,
+      net_income_ttm: ni?.val ?? null,
+      total_assets: assets?.val ?? null,
+      eps: eps?.val ?? null,
+      cash: (cashF?.val != null || stiF?.val != null) ? cashVal : null,
+      operating_cf_ttm: ocf?.val ?? null,
+      as_of: ends.length ? ends[ends.length - 1] : null,
+      periods: { revenues: periodLabel(rev), net_income: periodLabel(ni), operating_cf: periodLabel(ocf) },
+    };
+  }
+  return null;
 }
 
 /**
@@ -932,33 +995,7 @@ export async function fetchFundamentals(ticker: string): Promise<Fundamentals | 
   // 2) 재무 — companyfacts XBRL 최근값 (us-gaap)
   let financials: SecFinancials | null = null;
   try {
-    const cf = await secGet(companyFactsUrl(cik));
-    // 매출/순이익: 동일 의미의 여러 us-gaap 태그 중 가장 최근 end 채택.
-    //   'Revenues' 는 Apple 등에서 과거에만 보고 — fallback 태그의 최신값이 우선.
-    const rev = latestAmong(cf,
-      ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"], "USD", true);
-    const ni = latestAmong(cf,
-      ["NetIncomeLoss", "ProfitLoss"], "USD", true);
-    const assets = latestFact(cf, "Assets", "USD", false);
-    const eps = latestFact(cf, "EarningsPerShareBasic", "USD/shares", true);
-    const cashF = latestFact(cf, "CashAndCashEquivalentsAtCarryingValue", "USD", false);
-    const stiF = latestFact(cf, "ShortTermInvestments", "USD", false);
-    const ocf = latestFact(cf, "NetCashProvidedByUsedInOperatingActivities", "USD", true);
-
-    if (rev || ni || assets || eps || cashF || ocf) {
-      const cashVal = (cashF?.val ?? 0) + (stiF?.val ?? 0);
-      const ends = [rev, ni, assets, eps, cashF, stiF, ocf]
-        .map(f => f?.end ?? "").filter(Boolean).sort();
-      financials = {
-        revenues_ttm: rev?.val ?? null,
-        net_income_ttm: ni?.val ?? null,
-        total_assets: assets?.val ?? null,
-        eps: eps?.val ?? null,
-        cash: (cashF?.val != null || stiF?.val != null) ? cashVal : null,
-        operating_cf_ttm: ocf?.val ?? null,
-        as_of: ends.length ? ends[ends.length - 1] : null,
-      };
-    }
+    financials = financialsFromFacts(await secGet(companyFactsUrl(cik)));
   } catch {
     // companyfacts 실패 — 재무 null
   }
