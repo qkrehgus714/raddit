@@ -185,6 +185,20 @@ def test_wanted_limit_rotates_so_older_tickers_are_not_starved(tmp_path):
     assert s.linked_subs("IONQ") == ["IonQ"]
 
 
+
+def test_wanted_picks_older_unprocessed_first_under_sustained_inflow(tmp_path):
+    s = _db(tmp_path)
+    s.want("IONQ", now=NOW - 3600)
+    # 매 주기 상한(2)보다 많은 새 티커가 들어와도 먼저 요청된 IONQ가 굶지 않는다
+    for k in range(3):
+        for i in range(3):
+            s.want(f"N{k}{i}A", now=NOW + k * 600 + i)
+        picked = s.wanted(since=NOW - 7 * 86400, limit=2)
+        if "IONQ" in picked:
+            break
+        s.mark_processed(picked, now=NOW + k * 600 + 10)
+    assert "IONQ" in picked and k == 0
+
 def test_backfill_not_marked_done_when_last_capped_page_fails(tmp_path):
     s = _db(tmp_path)
     posts = [_raw(f"p{i}", NOW - i * 60) for i in range(1000)]

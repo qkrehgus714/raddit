@@ -155,14 +155,14 @@ class Store:
                          (t, ts))
 
     def wanted(self, since: int, limit: int) -> list[str]:
-        """since 이후 요청된 티커 중 처리한 지 가장 오래된 것부터(한 번도 안 한 것 먼저).
+        """since 이후 요청된 티커 중 처리한 지 가장 오래된 것부터(한 번도 안 한 것 먼저, 그 안에서는 먼저 요청된 순).
 
         주기당 상한(limit)이 있어도 순환하므로, 최근 요청이 많이 몰려도 앞선 티커가 굶지 않는다.
         """
         with self._conn() as conn:
             rows = conn.execute("SELECT ticker FROM wanted WHERE requested_at >= ? "
                                 "ORDER BY processed_at IS NOT NULL, processed_at, "
-                                "requested_at DESC, ticker LIMIT ?",
+                                "requested_at, ticker LIMIT ?",
                                 (int(since), int(limit))).fetchall()
         return [r[0] for r in rows]
 
