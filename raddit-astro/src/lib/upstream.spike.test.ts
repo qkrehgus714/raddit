@@ -13,7 +13,7 @@ describe("parseSpikeQuote", () => {
       price: 3.21, ext_price: null, volume: 1_200_000,
       avg_vol_10d: 800_000, market_state: "REGULAR", name: "Acme Inc.",
       day_change_pct: 4.2, bid: 3.20, ask: 3.22, bid_size: 500, ask_size: 900,
-      quote_type: "EQUITY",
+      quote_type: "EQUITY", regular_time: null,
     });
   });
 
@@ -29,11 +29,30 @@ describe("parseSpikeQuote", () => {
     }
   });
 
+  // 23/5 거래 (2026-12-06~). 야후는 quote 요청에 overnightPrice=true 를 붙여야
+  // marketState=OVERNIGHT 와 overnightMarketPrice 를 준다 (실측 2026-12-07 ET 00:30, IONQ).
+  // 붙이지 않으면 같은 시각이 PREPRE 로 오고 야간 가격이 빠진다.
+  it("야간(OVERNIGHT): overnightMarketPrice가 ext_price — 지난 애프터 가격이 아니다", () => {
+    const q = parseSpikeQuote({
+      marketState: "OVERNIGHT", regularMarketPrice: 30.99, postMarketPrice: 31.63,
+      overnightMarketPrice: 32.24, regularMarketTime: 1796418002,
+    });
+    expect(q.market_state).toBe("OVERNIGHT");
+    expect(q.ext_price).toBe(32.24);
+    expect(q.regular_time).toBe(1796418002);
+  });
+
+  it("야간인데 야간 가격이 없으면 ext_price null (애프터 가격으로 대신하지 않는다)", () => {
+    const q = parseSpikeQuote({ marketState: "OVERNIGHT", regularMarketPrice: 3, postMarketPrice: 2.8 });
+    expect(q.ext_price).toBeNull();
+  });
+
   it("필드 결손은 전부 null", () => {
     expect(parseSpikeQuote({})).toEqual({
       price: null, ext_price: null, volume: null,
       avg_vol_10d: null, market_state: null, name: null, day_change_pct: null,
       bid: null, ask: null, bid_size: null, ask_size: null, quote_type: null,
+      regular_time: null,
     });
   });
 

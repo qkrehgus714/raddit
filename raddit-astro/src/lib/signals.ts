@@ -14,7 +14,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { getDb, openReadOnly } from "./db";
 import * as up from "./upstream";
 import type { MentionItem, SpikeQuote } from "./upstream";
-import { checkNews, etDay, getAlerts, isMarketWindow, SPIKE } from "./spike";
+import { checkNews, etDay, getAlerts, isMarketWindow, marketSession, SPIKE } from "./spike";
+import type { MarketSession } from "./spike";
 import { getDaily, peekFinraShortMap } from "./services";
 
 // ── 튜닝 상수 — 임계값 조정은 여기서만 (설계 §4·§5, 결정 D1~D10) ──
@@ -157,16 +158,30 @@ export function isPriceSpike(p1: number | null, p5: number | null, avgVol: numbe
  * - 프리마켓: 장외가 / regularMarketPrice − 1 (프리마켓의 regularMarketPrice 가 전일 종가)
  * - 애프터·마감 후: (1 + 정규장 등락) × 장외가 / 오늘 종가 − 1. 장외가 / 오늘 종가 만 쓰면
  *   낮에 +8% 오른 종목이 저녁에 p1≈0 이 되어 '조기'로 돌아간다(실측 12-03 ET 20:36).
+ * - 야간(OVERNIGHT, 23/5): 같은 ET 날짜 저녁이면 애프터와 같고, 자정을 넘었거나 일요일 밤이면
+ *   프리와 같다. 야간 가격은 야후 기준 Blue Ocean ATS 체결가이며 참고용이다.
  */
 export function p1FromQuote(
-  q: Pick<SpikeQuote, "price" | "ext_price" | "day_change_pct" | "market_state">,
+  q: Pick<SpikeQuote, "price" | "ext_price" | "day_change_pct" | "market_state"> & { regular_time?: number | null },
+  nowSec: number = Date.now() / 1000,
 ): number | null {
   if (q.market_state !== "REGULAR" && q.ext_price != null && q.price) {
     if (q.market_state === "PRE") return (q.ext_price / q.price - 1) * 100;
+    // 야간: 정규장이 끝난 그 ET 날짜 저녁이면 애프터처럼 누적, 자정을 넘었거나(다음 거래일)
+    // 주말을 건넜으면(일요일 밤) 프리처럼 직전 종가 대비.
+    if (q.market_state === "OVERNIGHT"
+      && (q.regular_time == null || etDay(q.regular_time) !== etDay(nowSec))) {
+      return (q.ext_price / q.price - 1) * 100;
+    }
     if (q.day_change_pct == null) return null;
     return ((1 + q.day_change_pct / 100) * (q.ext_price / q.price) - 1) * 100;
   }
   return q.day_change_pct ?? null;
+}
+
+/** 야간 세션 체결가가 있는 시세인지. 없으면 p1 은 직전 정규장 등락 그대로다(야간 거래 없음). */
+export function hasOvernightPrice(q: Pick<SpikeQuote, "ext_price" | "market_state">): boolean {
+  return q.market_state === "OVERNIGHT" && q.ext_price != null;
 }
 
 /** 5거래일 변화율 — 오늘(ET) 봉은 빼고, 마지막 완료 종가 / 그 5거래일 전 종가 − 1. */
@@ -219,6 +234,7 @@ export interface SignalItem {
   p1: number | null;
   p5: number | null;
   market_state: string | null;
+  p1_overnight: boolean;          // p1 에 야간 체결가가 들어갔는지 (참고용 표시)
   flags: Flag[];
   first_seen: number | null;      // 최근 24h 안 첫 이벤트 (epoch sec)
   stage_since: number | null;     // 현재 단계 이벤트 시각
@@ -237,6 +253,7 @@ export interface UnrelatedItem {
   p5: number | null;
   mentions: number;
   market_state: string | null;
+  p1_overnight: boolean;
   source: "watch" | "screener";
   short_vol_pct?: number | null;
 }
@@ -264,6 +281,8 @@ export interface SignalEvent {
 export interface SignalsPayload {
   generated_at: string;           // KST HH:MM:SS
   market_open: boolean;
+  /** ET 벽시계 기준 현재 세션 (23/5). 야간 가격은 참고용이라 화면에 구분해 보여 준다. */
+  session: MarketSession;
   baseline: { mode: "7d" | "24h" | "mixed"; snap_count: number; coverage_7d: number };
   persisted: boolean;             // signal_event 를 저장할 수 있는지 (DB 유무)
   items: SignalItem[];
@@ -293,12 +312,13 @@ export function pickUnrelated(
     mentions: Map<string, number>;
     baseline: (ticker: string) => { value: number; src: BaselineSrc };
     signalTickers: Set<string>;
+    nowSec?: number;
   },
 ): UnrelatedItem[] {
   const best = new Map<string, UnrelatedItem>();
   for (const r of rows) {
     if (ctx.signalTickers.has(r.ticker)) continue;
-    const p1 = p1FromQuote(r.quote);
+    const p1 = p1FromQuote(r.quote, ctx.nowSec);
     if (!isPriceSpike(p1, r.p5, r.quote.avg_vol_10d)) continue;
     const M = ctx.mentions.get(r.ticker) ?? 0;
     if (judgeSurge(M, ctx.baseline(r.ticker).value)) continue;
@@ -307,7 +327,7 @@ export function pickUnrelated(
     best.set(r.ticker, {
       ticker: r.ticker, name: r.quote.name, price: r.quote.ext_price ?? r.quote.price,
       p1: p1 == null ? null : round2(p1), p5: r.p5 == null ? null : round2(r.p5),
-      mentions: M, market_state: r.quote.market_state, source: r.source,
+      mentions: M, market_state: r.quote.market_state, p1_overnight: hasOvernightPrice(r.quote), source: r.source,
     });
   }
   return [...best.values()].sort((a, b) => (b.p1 ?? -Infinity) - (a.p1 ?? -Infinity));
@@ -358,6 +378,7 @@ async function realUnrelatedSource(ctx: UnrelatedCtx): Promise<UnrelatedItem[]> 
     mentions: new Map([...ctx.mentions].map(([t, m]) => [t, m.mentions])),
     baseline: (t) => pickBaseline(ctx.table, t, ctx.mentions.get(t)?.mentions_24h_ago),
     signalTickers: ctx.signalTickers,
+    nowSec: ctx.nowSec,
   }).slice(0, SCREENER.MAX_ITEMS);
 }
 
@@ -543,7 +564,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   const items: SignalItem[] = [];
   for (const c of cands) {
     const q = quotes.get(c.it.ticker) ?? null;
-    const p1 = q ? p1FromQuote(q) : null;
+    const p1 = q ? p1FromQuote(q, nowSec) : null;
     const p5 = p5s.get(c.it.ticker) ?? null;
     const quoteType = q?.quote_type ?? null;
     const stage = classifyStage(c.level, p1, p5, { etf: quoteType === "ETF" });
@@ -566,6 +587,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
       price: q ? (q.ext_price ?? q.price) : null,
       p1: p1 == null ? null : round2(p1), p5: p5 == null ? null : round2(p5),
       market_state: q?.market_state ?? null,
+      p1_overnight: q ? hasOvernightPrice(q) : false,
       flags: tickerFlags(c.it.ticker, { quoteType, mentions: c.it.mentions, accel }),
       first_seen: null, stage_since: null, prev_stage: null,
       news: null, news_title: null, news_url: null,
@@ -626,6 +648,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   const payload: SignalsPayload = {
     generated_at: kstNow(nowMs),
     market_open: isMarketWindow(new Date(nowMs)),
+    session: marketSession(new Date(nowMs)),
     baseline: {
       mode: !items.length ? (table && table.snapCount >= SIGNAL.MIN_BASELINE_SNAPS ? "7d" : "24h")
         : sevenD === items.length ? "7d" : sevenD === 0 ? "24h" : "mixed",

@@ -108,19 +108,22 @@ export default function Dashboard() {
     mentions: number; baseline: number; baseline_src: "7d" | "24h"; ratio: number; delta: number;
     accel_1h: number | null; rank: number; rank_24h_ago: number | null;
     price: number | null; p1: number | null; p5: number | null; market_state: string | null;
-    flags: string[]; first_seen: number | null; stage_since: number | null; prev_stage: Stage | null;
+    p1_overnight?: boolean; flags: string[]; first_seen: number | null; stage_since: number | null; prev_stage: Stage | null;
     news: "none" | "recent" | "unknown" | null; news_title: string | null; news_url: string | null;
     short_vol_pct: number | null;
   }
   interface UnrelatedRow {
     ticker: string; name: string | null; price: number | null; p1: number | null; p5: number | null;
-    mentions: number; market_state: string | null; source: "watch" | "screener"; short_vol_pct: number | null;
+    mentions: number; market_state: string | null; p1_overnight?: boolean; source: "watch" | "screener"; short_vol_pct: number | null;
   }
   type Segment = "all" | Stage | "unrelated";
   const [sigRows, setSigRows] = createSignal<SignalRow[]>([]);
   const [sigUnrelated, setSigUnrelated] = createSignal<UnrelatedRow[]>([]);
   const [sigAt, setSigAt] = createSignal("");
   const [sigBaseline, setSigBaseline] = createSignal<{ mode: string; coverage_7d: number } | null>(null);
+  // 23/5 거래(2026-12-06~): 서버가 ET 벽시계로 판정한 현재 세션. 야간 가격은 참고용으로 구분해 보인다.
+  type Session = "overnight" | "pre" | "regular" | "post" | "closed";
+  const [sigSession, setSigSession] = createSignal<Session | null>(null);
   const [sigErr, setSigErr] = createSignal("");
   const [sigLoading, setSigLoading] = createSignal(false);
   const [segment, setSegment] = createSignal<Segment>("all");
@@ -136,6 +139,7 @@ export default function Dashboard() {
       setSigUnrelated(d.unrelated ?? []);
       setSigAt(d.generated_at ?? "");
       setSigBaseline(d.baseline ?? null);
+      setSigSession(d.session ?? null);
       setSigErr("");
     } catch {
       setSigErr("신호를 불러오지 못했습니다");
@@ -163,6 +167,18 @@ export default function Dashboard() {
     && (segment() === "all" || segment() === r.stage)));
   const segCount = (seg: Segment) => seg === "unrelated" ? sigUnrelated().length
     : sigRows().filter(r => r.level !== "watch" && (seg === "all" || r.stage === seg)).length;
+  const SESSION_LABEL: Record<Session, string> = {
+    overnight: "🌙 야간 거래 중 · 가격은 참고용", pre: "프리마켓 · 가격은 참고용", regular: "정규장",
+    post: "애프터마켓 · 가격은 참고용", closed: "휴장",
+  };
+  /** 당일(p1) 칸 툴팁 — 어떤 세션 가격이 섞였는지 밝힌다. */
+  const p1Title = (state: string | null, overnight?: boolean) => overnight
+    ? "야간 거래가 포함(참고용 · 야후 기준 Blue Ocean ATS 체결가)"
+    : state === "OVERNIGHT" ? "야간 체결 없음 · 직전 정규장 등락"
+    : state && state !== "REGULAR" ? "장외가 포함 · 전일 종가 대비" : "전일 종가 대비";
+  const OvernightTag = (props: { on?: boolean }) => (
+    <Show when={props.on}><br /><span class="sig-flag sig-night" title="야간 세션 가격 — 거래가 얇아 참고용">야간</span></Show>
+  );
   const fmtPct = (v: number | null) => v == null ? "-" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
   const pctClass = (v: number | null) => `pill ${v == null || v === 0 ? "flat" : v > 0 ? "up" : "down"}`;
   const SignalTr = (props: { r: SignalRow }) => {
@@ -189,7 +205,7 @@ export default function Dashboard() {
           ? <span class={`pill ${rankDelta > 0 ? "up" : rankDelta < 0 ? "down" : "flat"}`}>
               {rankDelta > 0 ? "▲" + rankDelta : rankDelta < 0 ? "▼" + (-rankDelta) : "—"}</span>
           : <span class="pill new">NEW</span>}</td>
-        <td><span class={pctClass(r.p1)} title={r.market_state && r.market_state !== "REGULAR" ? "장외가 포함 · 전일 종가 대비" : "전일 종가 대비"}>{fmtPct(r.p1)}</span></td>
+        <td><span class={pctClass(r.p1)} title={p1Title(r.market_state, r.p1_overnight)}>{fmtPct(r.p1)}</span><OvernightTag on={r.p1_overnight} /></td>
         <td><span class={pctClass(r.p5)}>{fmtPct(r.p5)}</span></td>
         <td class="left dim">{r.first_seen != null
           ? <>{agoText(r.first_seen)}{r.prev_stage ? <><br />{STAGE_SHORT[r.prev_stage]} → {STAGE_SHORT[r.stage]}</> : null}</>
@@ -1216,6 +1232,7 @@ export default function Dashboard() {
               <span class="hint sig-at">
                 {sigAt() ? `${sigAt()} 기준` : sigLoading() ? "불러오는 중…" : ""}
                 {sigBaseline() && sigBaseline()!.mode !== "7d" ? " · 기준선 일부 임시(전일)" : ""}
+                {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span></> : null}
               </span>
             </div>
 
@@ -1232,7 +1249,7 @@ export default function Dashboard() {
                       <tr tabindex="0" onClick={() => openDetail(u.ticker, u.name ?? undefined)}
                         onKeyDown={(e) => { if (e.key === "Enter") openDetail(u.ticker, u.name ?? undefined); }}>
                         <td class="left"><span class="tk">{u.ticker}</span><br /><span class="name">{u.name || ""}</span></td>
-                        <td><span class={pctClass(u.p1)}>{fmtPct(u.p1)}</span></td>
+                        <td><span class={pctClass(u.p1)} title={p1Title(u.market_state, u.p1_overnight)}>{fmtPct(u.p1)}</span><OvernightTag on={u.p1_overnight} /></td>
                         <td><span class={pctClass(u.p5)}>{fmtPct(u.p5)}</span></td>
                         <td class="dim">{u.mentions}</td>
                         <td class="dim">{u.source === "screener" ? "스크리너" : "감시"}</td>

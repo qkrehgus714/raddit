@@ -29,7 +29,7 @@ const mention = (ticker: string, mentions: number, m24: number | null = 1): Ment
   ({ rank: 0, ticker, mentions, upvotes: 0, mentions_24h_ago: m24 ?? undefined, rank_24h_ago: 100 });
 
 const quote = (o: Partial<SpikeQuote> = {}): SpikeQuote => ({
-  price: 10, ext_price: null, volume: 1e6, avg_vol_10d: 1e6, market_state: "REGULAR", name: "Co",
+  price: 10, ext_price: null, volume: 1e6, avg_vol_10d: 1e6, market_state: "REGULAR", name: "Co", regular_time: null,
   day_change_pct: 0, bid: null, ask: null, bid_size: null, ask_size: null, quote_type: "EQUITY", ...o,
 });
 

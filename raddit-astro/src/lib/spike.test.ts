@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { judgeSpike, isMarketWindow, spikePrice, SPIKE } from "./spike";
+import { judgeSpike, isMarketWindow, marketSession, spikePrice, SPIKE } from "./spike";
 import type { SpikeSnapshot } from "./spike";
 
 /** now 기준 minAgo분 전 스냅샷 생성 헬퍼 */
@@ -110,6 +110,26 @@ describe("spikePrice — 판정 가격과 출처", () => {
   it("가격이 없으면 null", () => {
     expect(spikePrice({ price: null, ext_price: null, market_state: "REGULAR" })).toBeNull();
   });
+  it("야간 가격이 있으면 overnight — 애프터 가격과 섞어 비교하지 않게 출처를 나눈다", () => {
+    expect(spikePrice({ price: 3, ext_price: 3.2, market_state: "OVERNIGHT" }))
+      .toEqual({ price: 3.2, src: "overnight" });
+  });
+});
+
+describe("marketSession — 23/5 세션 구분 (2026-12-06 Nasdaq 야간 세션 개시)", () => {
+  // 2026-12-06 은 일요일, EST(UTC-5). ET = UTC - 5h.
+  const at = (iso: string) => marketSession(new Date(iso));
+  it("일요일 낮은 휴장", () => expect(at("2026-12-06T20:00:00Z")).toBe("closed")); // 일 15:00
+  it("일요일 21:00 부터 야간", () => expect(at("2026-12-07T02:00:00Z")).toBe("overnight")); // 일 21:00
+  it("월요일 새벽(00:30)도 야간", () => expect(at("2026-12-07T05:30:00Z")).toBe("overnight"));
+  it("04:00 프리", () => expect(at("2026-12-07T09:00:00Z")).toBe("pre"));
+  it("09:30 정규", () => expect(at("2026-12-07T14:30:00Z")).toBe("regular"));
+  it("16:00 애프터", () => expect(at("2026-12-07T21:00:00Z")).toBe("post"));
+  it("20:00–21:00 점검 휴지", () => expect(at("2026-12-08T01:30:00Z")).toBe("closed")); // 월 20:30
+  it("평일 21:00 야간 재개", () => expect(at("2026-12-08T02:00:00Z")).toBe("overnight")); // 월 21:00
+  it("금요일 20:00 이후는 야간 없음", () => expect(at("2026-12-12T02:30:00Z")).toBe("closed")); // 금 21:30
+  it("토요일은 휴장", () => expect(at("2026-12-12T15:00:00Z")).toBe("closed"));
+  it("서머타임(EDT)도 ET 벽시계 기준", () => expect(at("2026-07-16T01:00:00Z")).toBe("overnight")); // 수 21:00 EDT
 });
 
 describe("isMarketWindow", () => {

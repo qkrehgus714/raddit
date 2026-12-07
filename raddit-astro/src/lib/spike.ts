@@ -26,13 +26,13 @@ export const SPIKE = {
 } as const;
 
 /** 판정 가격의 출처. 기준점과 마지막 스냅샷의 출처가 다르면 비교하지 않는다 (A-6 #1). */
-export type PriceSrc = "regular" | "pre" | "post";
+export type PriceSrc = "regular" | "pre" | "post" | "overnight";
 
 export interface SpikeSnapshot {
   t: number;              // epoch sec
   price: number;          // 유효가 (장외 시간엔 장외가)
   cumVol: number | null;  // 당일 누적 거래량 (regularMarketVolume)
-  state: string;          // PRE·REGULAR·POST·POSTPOST·CLOSED
+  state: string;          // PRE·REGULAR·POST·POSTPOST·CLOSED·PREPRE·OVERNIGHT
   src: PriceSrc;          // price 가 어느 가격인지
 }
 
@@ -48,7 +48,7 @@ export function spikePrice(
 ): { price: number; src: PriceSrc } | null {
   const state = q.market_state ?? "REGULAR";
   if (state !== "REGULAR" && q.ext_price != null && q.ext_price > 0) {
-    return { price: q.ext_price, src: state === "PRE" ? "pre" : "post" };
+    return { price: q.ext_price, src: state === "PRE" ? "pre" : state === "OVERNIGHT" ? "overnight" : "post" };
   }
   if (q.price == null || q.price <= 0) return null;
   return { price: q.price, src: "regular" };
@@ -109,6 +109,32 @@ export function isMarketWindow(now: Date = new Date()): boolean {
   const get = (t: string) => parts.find(p => p.type === t)?.value ?? "";
   const hour = Number(get("hour"));
   return !["Sat", "Sun"].includes(get("weekday")) && hour >= 4 && hour < 20;
+}
+
+export type MarketSession = "overnight" | "pre" | "regular" | "post" | "closed";
+
+/**
+ * 미 동부시간 벽시계 기준 세션 (23/5 거래, 2026-12-06 Nasdaq·NYSE Arca 개시).
+ *
+ * 야간 21:00–04:00 (일요일 21:00 시작, 금요일 20:00 에 끝) · 프리 04:00–09:30 ·
+ * 정규 09:30–16:00 · 애프터 16:00–20:00 · 20:00–21:00 점검 휴지.
+ * 휴장일 달력은 없다 — 기존 isMarketWindow 와 같은 한계다.
+ */
+export function marketSession(now: Date = new Date()): MarketSession {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "numeric", hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (t: string) => parts.find(p => p.type === t)?.value ?? "";
+  const wd = get("weekday");
+  const min = Number(get("hour")) * 60 + Number(get("minute"));
+  if (wd === "Sat") return "closed";
+  if (wd === "Sun") return min >= 21 * 60 ? "overnight" : "closed";
+  if (min < 4 * 60) return "overnight";
+  if (min < 9 * 60 + 30) return "pre";
+  if (min < 16 * 60) return "regular";
+  if (min < 20 * 60) return "post";
+  if (min < 21 * 60 || wd === "Fri") return "closed";
+  return "overnight";
 }
 
 // ── 알림 이력·폴링 상태 (인메모리 — 재배포 시 소실 허용, 스펙 참조) ──
