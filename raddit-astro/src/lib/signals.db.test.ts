@@ -179,7 +179,7 @@ describe("computeSignals — 1회 계산", () => {
   it("레딧 밖 급등 공급원이 있으면 신호 종목은 빼고 받는다", async () => {
     setUnrelatedSource(async (ctx) => [
       { ticker: "ARQQ", name: null, price: 1, p1: 42.9, p5: 88, mentions: ctx.mentions.get("ARQQ")?.mentions ?? 0,
-        market_state: "REGULAR", source: "screener" },
+        market_state: "REGULAR", p1_overnight: false, source: "screener" },
     ]);
     const p = await computeSignals(deps({ mentions: [mention("ARQQ", 1, 1)] }), NOW * 1000);
     expect(p.unrelated.map(u => [u.ticker, u.mentions])).toEqual([["ARQQ", 1]]);

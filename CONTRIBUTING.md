@@ -133,7 +133,8 @@ chore: 의존성 업데이트
 - **에이전트·기여자 주의**: `Vercel` fail을 근거로 "이 diff가 빌드를 깨뜨렸다"고 판단하지 말 것. 수정 여부는 로컬 게이트로 검증한다:
   - 웹(`raddit-astro`): `npm run build` + `npm test`
   - Reddit 수집기(`raddit-reddit`): 해당 테스트 엔트리
-- **머지 가능 판단 기준**: `CodeRabbit` 통과(SUCCESS) + GitHub 상태 `MERGEABLE` 이면 머지 진행한다. `Vercel` 체크는 판단 대상에서 제외.
+- **PR 체크 `PR checks`**(`.github/workflows/pr-checks.yml`): 웹 `vitest`·`astro check`·`build`, 수집기 `pytest`. 실패하면 머지하지 않는다.
+- **머지 가능 판단 기준**: `PR checks` 통과 + `CodeRabbit` 통과(SUCCESS) + GitHub 상태 `MERGEABLE` 이면 머지 진행한다. `Vercel` 체크는 판단 대상에서 제외.
 - 실제 배포 흐름: `dev` 푸시 → 개발환경, `dev → main` PR 병합 → 프로덕션(AWS Lightsail, 릴리스 태그 vX.Y.0 자동 생성).
   - 운영: https://raddit.43-200-205-8.sslip.io · 개발: https://raddit-dev.43-200-205-8.sslip.io
   - 서버 구성·최초 설치는 `deploy/aws/` 참고 (비밀값은 서버 `/etc/raddit/<env>.env` 에만 둔다)
