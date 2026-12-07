@@ -95,6 +95,21 @@ describe("makeTossTokenSource", () => {
     expect(await source()).toBe("T2");
   });
 
+  it("expires_in 이 없으면 매번 새로 받지 않고 기본 30분 동안 재사용한다 (감사 C-10)", async () => {
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "T1" }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "T2" }), { status: 200 }));
+    let now = 0;
+    const source = makeTossTokenSource(creds, { fetch: fetchFn, now: () => now });
+
+    expect(await source()).toBe("T1");
+    now = 10 * 60_000;
+    expect(await source()).toBe("T1");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    now = 30 * 60_000;
+    expect(await source()).toBe("T2");
+  });
+
   it("발급 실패는 null 을 내고 다음 호출에서 다시 시도한다", async () => {
     const fetchFn = vi.fn()
       .mockResolvedValueOnce(new Response("{}", { status: 403 }))

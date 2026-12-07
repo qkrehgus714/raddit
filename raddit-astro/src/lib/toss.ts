@@ -21,6 +21,11 @@ const MIN_INTERVAL_MS = 1000 / MARKET_DATA_TPS;
 
 /** 만료 직전 토큰으로 요청이 나가지 않게 앞당겨 갱신한다. */
 const TOKEN_SKEW_MS = 60_000;
+/**
+ * 응답에 expires_in 이 없거나 읽을 수 없을 때의 수명. 예전엔 0 으로 두어 호출마다 새 토큰을
+ * 받았다(감사 C-10, AUTH 5 TPS). 실측 수명은 24시간이라 30분은 보수적인 값이다.
+ */
+const DEFAULT_TOKEN_TTL_SEC = 30 * 60;
 
 export interface TossBidAsk {
   bid: number | null;
@@ -91,7 +96,8 @@ export function makeTossTokenSource(
       const j: any = await res.json();
       const token = typeof j?.access_token === "string" ? j.access_token : null;
       if (!token) return null;
-      cached = { token, expiresAt: deps.now() + (num(j.expires_in) ?? 0) * 1000 };
+      const ttl = num(j.expires_in);
+      cached = { token, expiresAt: deps.now() + (ttl != null && ttl > 0 ? ttl : DEFAULT_TOKEN_TTL_SEC) * 1000 };
       return token;
     } catch {
       return null; // 캐시를 건드리지 않으므로 다음 호출에서 다시 시도한다
