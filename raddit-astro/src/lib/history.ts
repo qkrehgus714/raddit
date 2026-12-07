@@ -116,8 +116,8 @@ export function saveQuoteSnap(db: DatabaseSync, ts: number, quotes: Map<string, 
   const stmt = db.prepare(
     `INSERT OR REPLACE INTO quote_snap
      (ts, ticker, price, day_change_pct, volume, avg_vol_10d, market_state,
-      bid, ask, bid_size, ask_size)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      bid, ask, bid_size, ask_size, ext_price)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   let n = 0;
   db.exec("BEGIN");
@@ -126,7 +126,7 @@ export function saveQuoteSnap(db: DatabaseSync, ts: number, quotes: Map<string, 
       if (q.price == null) continue;
       stmt.run(ts, ticker, q.price, q.day_change_pct ?? null, q.volume ?? null,
         q.avg_vol_10d ?? null, q.market_state ?? null,
-        q.bid ?? null, q.ask ?? null, q.bid_size ?? null, q.ask_size ?? null);
+        q.bid ?? null, q.ask ?? null, q.bid_size ?? null, q.ask_size ?? null, q.ext_price ?? null);
       n++;
     }
     db.exec("COMMIT");
