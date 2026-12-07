@@ -156,6 +156,28 @@ describe("p1FromQuote — 기준 가격 출처 고정", () => {
     expect(p1FromQuote({ price: 10, ext_price: 9.9, day_change_pct: 10, market_state: "POST" })).toBeCloseTo(8.9, 6);
     expect(p1FromQuote({ price: 10, ext_price: 10, day_change_pct: 7.4, market_state: "CLOSED" })).toBeCloseTo(7.4, 6);
   });
+  // 야간(OVERNIGHT): 같은 ET 날짜 저녁(21~24시)은 애프터와 같이 누적, 자정을 넘으면
+  // 다음 거래일의 프리와 같이 "직전 정규장 종가 대비". 일요일 밤은 금요일 종가 대비.
+  const FRI_CLOSE = Date.parse("2026-12-04T21:00:00Z") / 1000;   // 금 16:00 ET
+  const MON_CLOSE = Date.parse("2026-12-07T21:00:00Z") / 1000;   // 월 16:00 ET
+  it("일요일 밤 야간은 금요일 종가 대비 — 금요일 등락을 다시 세지 않는다", () => {
+    const now = Date.parse("2026-12-07T05:30:00Z") / 1000;       // 월 00:30 ET
+    expect(p1FromQuote({ price: 30.99, ext_price: 32.24, day_change_pct: -10.5,
+      market_state: "OVERNIGHT", regular_time: FRI_CLOSE }, now)).toBeCloseTo((32.24 / 30.99 - 1) * 100, 6);
+    const sunNight = Date.parse("2026-12-07T02:30:00Z") / 1000;  // 일 21:30 ET
+    expect(p1FromQuote({ price: 30.99, ext_price: 32.24, day_change_pct: -10.5,
+      market_state: "OVERNIGHT", regular_time: FRI_CLOSE }, sunNight)).toBeCloseTo((32.24 / 30.99 - 1) * 100, 6);
+  });
+  it("평일 저녁 야간(같은 ET 날짜)은 애프터처럼 누적 — 오늘 오른 종목이 '조기'로 돌아가지 않게", () => {
+    const now = Date.parse("2026-12-08T02:30:00Z") / 1000;       // 월 21:30 ET
+    expect(p1FromQuote({ price: 10, ext_price: 9.9, day_change_pct: 10,
+      market_state: "OVERNIGHT", regular_time: MON_CLOSE }, now)).toBeCloseTo(8.9, 6);
+  });
+  it("자정 넘은 야간은 직전 종가 대비", () => {
+    const now = Date.parse("2026-12-08T06:00:00Z") / 1000;       // 화 01:00 ET
+    expect(p1FromQuote({ price: 10, ext_price: 9.9, day_change_pct: 10,
+      market_state: "OVERNIGHT", regular_time: MON_CLOSE }, now)).toBeCloseTo(-1, 6);
+  });
   it("장외인데 장외가가 없으면 정규장 변화율", () => {
     expect(p1FromQuote({ price: 10, ext_price: null, day_change_pct: 2, market_state: "PRE" })).toBe(2);
   });
@@ -244,6 +266,16 @@ describe("pickUnrelated — 레딧 밖 급등 (D9·§5.3)", () => {
       mentions: new Map(), baseline: () => ({ value: 0, src: "24h" }), signalTickers: new Set(),
     });
     expect(out).toEqual([]);
+  });
+
+  // 야간에 체결이 없는 종목(실측 12-07 SOXS)은 p1 이 금요일 등락 그대로라 '야간' 표시를 달면 거짓이다.
+  it("야간 체결가로 p1 을 냈을 때만 p1_overnight", () => {
+    const now = Date.parse("2026-12-07T05:30:00Z") / 1000;
+    const out = pickUnrelated([
+      row("MOVE", 0, 30, "watch", { market_state: "OVERNIGHT", ext_price: 12, regular_time: null }),
+      row("STALE", 19.5, 30, "watch", { market_state: "OVERNIGHT", ext_price: null }),
+    ], { mentions: new Map(), baseline: () => ({ value: 0, src: "24h" }), signalTickers: new Set(), nowSec: now });
+    expect(out.map(u => [u.ticker, u.p1_overnight])).toEqual([["MOVE", true], ["STALE", false]]);
   });
 
   it("같은 티커가 두 출처에 있으면 스크리너를 남긴다", () => {

@@ -11,7 +11,7 @@ const readQuoteRow = (ticker: string) =>
 
 const yahoo = (over: Partial<SpikeQuote> = {}): SpikeQuote => ({
   price: 100, ext_price: null, volume: 1000, avg_vol_10d: 900,
-  market_state: "REGULAR", name: "Test", day_change_pct: 1,
+  market_state: "REGULAR", name: "Test", day_change_pct: 1, regular_time: null,
   bid: 90, ask: 110, bid_size: 7, ask_size: 8, quote_type: "EQUITY", ...over,
 });
 

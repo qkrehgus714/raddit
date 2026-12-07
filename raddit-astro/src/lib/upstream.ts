@@ -13,7 +13,9 @@ const APEWISDOM_URL = (filter: string, page: number) =>
 const YAHOO_URL = (ticker: string) =>
   `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}`;
 const YAHOO_QUOTE_URL = (ticker: string) =>
-  `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(ticker)}`;
+  // overnightPrice=true: 23/5 거래(2026-12-06~) 야간 세션을 받는다. 붙이지 않으면 야간 시각이
+  // marketState=PREPRE 로 오고 overnightMarketPrice 가 빠진다 (실측 2026-12-07 ET 00:30).
+  `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(ticker)}&overnightPrice=true`;
 const NEWS_SEARCH_URL = (q: string) =>
   `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=0&newsCount=25`;
 const SYMBOL_SEARCH_URL = (q: string) =>
@@ -368,7 +370,7 @@ export function attachThemes(items: MentionItem[]): void {
 
 export interface SpikeQuote {
   price: number | null;        // regularMarketPrice
-  ext_price: number | null;    // 세션에 따른 pre/postMarket 가격
+  ext_price: number | null;    // 세션에 따른 pre/post/overnightMarket 가격
   volume: number | null;       // regularMarketVolume (당일 누적)
   avg_vol_10d: number | null;  // averageDailyVolume10Day
   market_state: string | null;
@@ -385,6 +387,8 @@ export interface SpikeQuote {
   ask_size: number | null;
   // 종목 유형 (EQUITY·ETF 등). 언급 급증 신호(#128)의 ETF 꼬리표(D7)에 쓴다.
   quote_type: string | null;
+  // 마지막 정규장 체결 시각(epoch sec). 야간 세션의 p1 기준(같은 날 저녁인지 자정 넘었는지)에 쓴다.
+  regular_time: number | null;
 }
 
 /** v7 quote 응답 1건 → 급등 감지에 필요한 필드만. 세션에 따라 유효한 장외가 선택. */
@@ -392,6 +396,9 @@ export function parseSpikeQuote(q: any): SpikeQuote {
   const state: string | null = q.marketState ?? null;
   let ext: number | null = null;
   if (state === "PRE" && q.preMarketPrice != null) ext = q.preMarketPrice;
+  // 야간 가격은 야후 기준 Blue Ocean ATS(BOATS) 체결가다. 없을 때 지난 애프터 가격으로
+  // 대신하면 세션이 다른 두 가격이 섞이므로 비워 둔다.
+  else if (state === "OVERNIGHT") ext = q.overnightMarketPrice ?? null;
   else if (["POST", "POSTPOST", "CLOSED"].includes(state ?? "") && q.postMarketPrice != null) {
     ext = q.postMarketPrice;
   }
@@ -409,6 +416,7 @@ export function parseSpikeQuote(q: any): SpikeQuote {
     bid_size: q.bidSize ?? null,
     ask_size: q.askSize ?? null,
     quote_type: q.quoteType ?? null,
+    regular_time: q.regularMarketTime ?? null,
   };
 }
 
