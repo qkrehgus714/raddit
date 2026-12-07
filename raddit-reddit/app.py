@@ -23,6 +23,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -120,5 +121,8 @@ def reddit_posts(
 ) -> dict:
     _check_key(x_rpc_key)
     t = ticker.strip().upper()
-    STORE.want(t)  # 수집기가 이 종목의 전용 서브레딧(r/IonQ 등)을 찾아 함께 수집한다
+    try:
+        STORE.want(t)  # 수집기가 이 종목의 전용 서브레딧(r/IonQ 등)을 찾아 함께 수집한다
+    except sqlite3.Error:  # 기록 실패(디스크 부족 등)가 기존 게시물 조회를 막지 않게
+        log.warning("티커 기록 실패: %s", t, exc_info=True)
     return {"ticker": t, "posts": STORE.query(t, limit=limit, retention_days=RETENTION_DAYS)}

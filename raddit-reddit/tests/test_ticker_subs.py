@@ -145,3 +145,59 @@ def test_rate_limit_on_ticker_sub_still_stops_cycle(tmp_path):
 
     result = collector.collect_once(s, ["stocks"], fetch_page=api, now=NOW, sleep=_nosleep)
     assert result["rate_limited"] is True
+
+
+# --- CodeRabbit 리뷰 반영 (#136) ---
+
+def test_common_word_tickers_are_not_linked_by_name(tmp_path):
+    # r/AI 같은 일반 약어 서브레딧은 제목에 'AI'가 많아도 종목 서브레딧이 아니다
+    s = _db(tmp_path)
+    s.want("AI", now=NOW - 60)
+    s.want("OPEN", now=NOW - 60)
+    api = CaseInsensitiveAPI({
+        "AI": [_raw(f"a{i}", NOW - i * 60, sub="AI", title="AI model news") for i in range(30)],
+        "OPEN": [_raw(f"o{i}", NOW - i * 60, sub="OPEN", title="OPEN source") for i in range(30)],
+    })
+    collector.collect_once(s, ["stocks"], fetch_page=api, now=NOW, sleep=_nosleep)
+    assert not [c for c in api.calls if c[0].lower() in {"ai", "ai_stock", "open", "open_stock"}]
+    assert s.linked_subs("AI") == [] and s.linked_subs("OPEN") == []
+
+
+def test_dotted_ticker_is_recorded_but_only_aliases_probed(tmp_path):
+    s = _db(tmp_path)
+    s.want("BRK.B", now=NOW - 60)
+    assert s.wanted(since=NOW - DAY, limit=10) == ["BRK.B"]
+    api = CaseInsensitiveAPI({})
+    collector.collect_once(s, ["stocks"], fetch_page=api, now=NOW, sleep=_nosleep)
+    assert not [c for c in api.calls if "." in c[0]]
+
+
+def test_wanted_limit_rotates_so_older_tickers_are_not_starved(tmp_path):
+    s = _db(tmp_path)
+    s.want("IONQ", now=NOW - 3600)
+    for i in range(3):
+        s.want(f"ZZ{i}A", now=NOW - 60 + i)
+    api = CaseInsensitiveAPI({"IonQ": _ionq_sub()})
+    # 주기당 2개만 처리해도 몇 주기 안에 IONQ 차례가 온다
+    for k in range(3):
+        collector.collect_once(s, ["stocks"], fetch_page=api, now=NOW + k * 600, wanted_limit=2,
+                               sleep=_nosleep)
+    assert s.linked_subs("IONQ") == ["IonQ"]
+
+
+def test_backfill_not_marked_done_when_last_capped_page_fails(tmp_path):
+    s = _db(tmp_path)
+    posts = [_raw(f"p{i}", NOW - i * 60) for i in range(1000)]
+    api = FakeAPI({"stocks": posts})
+    calls = {"n": 0}
+
+    def flaky(subreddit, after, before, limit):
+        calls["n"] += 1
+        if calls["n"] == 3:  # 상한(3페이지)의 마지막 요청 실패
+            raise reddit.ArchiveError("끊김")
+        return api(subreddit, after, before, limit)
+
+    collector.collect_once(s, ["stocks"], fetch_page=flaky, now=NOW, max_pages=3, sleep=_nosleep)
+    assert s.get_meta("backfilled:stocks") is None  # 다음 주기에 백필을 다시 한다
+    collector.collect_once(s, ["stocks"], fetch_page=api, now=NOW + 600, max_pages=3, sleep=_nosleep)
+    assert s.get_meta("backfilled:stocks") is not None

@@ -73,3 +73,18 @@ def test_rpc_unauthorized_call_does_not_record_ticker(tmp_path, monkeypatch):
     with TestClient(app_module.app) as client:
         client.get("/rpc/reddit-posts", params={"ticker": "IONQ"})
         assert app_module.STORE.wanted(since=0, limit=10) == []
+
+
+def test_rpc_still_answers_when_ticker_record_fails(tmp_path, monkeypatch):
+    app_module = _load(tmp_path, monkeypatch)
+    now = int(time.time())
+    with TestClient(app_module.app) as client:
+        app_module.STORE.upsert([{"id": "a", "title": "GME", "subreddit": "stocks", "created_utc": now - 60,
+                                  "url": "https://www.reddit.com/r/stocks/comments/a/"}], fetched_at=now)
+
+        def boom(*a, **k):
+            raise app_module.sqlite3.OperationalError("database or disk is full")
+
+        monkeypatch.setattr(app_module.STORE, "want", boom)
+        r = client.get("/rpc/reddit-posts", params={"ticker": "GME"})
+    assert r.status_code == 200 and len(r.json()["posts"]) == 1

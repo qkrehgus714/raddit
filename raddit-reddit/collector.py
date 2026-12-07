@@ -40,10 +40,23 @@ _MIN_SUB_POSTS = 3  # 이름 일치 서브레딧을 연결하려면 첫 페이�
 _MIN_TICKER_RATIO = 0.10  # …그리고 제목의 10% 이상이 티커(대문자/$)를 언급해야(r/CAT 같은 무관 서브레딧 배제)
 
 
+# 이름이 같은 서브레딧을 종목 서브레딧으로 보지 않는 티커 — 일반 단어·약어라 r/AI·r/OPEN 같은
+# 무관한 커뮤니티가 제목 비율 검사를 통과할 수 있다(웹 signals.ts WORD_TICKERS 와 같은 취지).
+# 2글자 이하는 전부 제외한다. 이 티커들도 별칭(TICKER_SUB_ALIASES)으로는 연결할 수 있다.
+COMMON_WORD_TICKERS = frozenset({
+    "YOU", "AGI", "ARR", "GOAT", "TIL", "ALL", "ONE", "BIG", "RUN", "LOVE", "CEO", "OPEN", "NOW",
+    "CAT", "FUN", "GOOD", "BEST", "REAL", "CASH", "PLAY", "LIFE", "HOME", "NEWS", "TECH", "MOON",
+})
+
+
 def _candidates(ticker: str) -> list[tuple[str, bool]]:
-    """(서브레딧 후보, 별칭 여부) — 별칭은 이름이 달라도 그 종목 전용으로 확정된 곳."""
+    """(서브레딧 후보, 별칭 여부) — 별칭은 이름이 달라도 그 종목 전용으로 확정된 곳.
+
+    이름 기반 후보(<TICKER>, <TICKER>_Stock)는 3글자 이상·영숫자·일반 단어 아님일 때만.
+    """
     out = [(a, True) for a in TICKER_SUB_ALIASES.get(ticker, ())]
-    out += [(ticker, False), (f"{ticker}_Stock", False)]
+    if len(ticker) >= 3 and ticker.isalnum() and ticker not in COMMON_WORD_TICKERS:
+        out += [(ticker, False), (f"{ticker}_Stock", False)]
     return out
 
 
@@ -91,21 +104,24 @@ def collect_once(
     def collect_sub(sub: str, pages: int, first_page: Optional[dict] = None) -> None:
         # 백필이 한 번 끝까지 돈 서브레딧만 증분으로 받는다. 도중에 끊긴(재배포 등)
         # 백필은 최신 글만 남기므로 latest 기준으로 이어 받으면 과거 구간이 빠진다.
+        # 한계: 증분도 pages 페이지까지만 받는다. 마지막 수집 이후 새 글이 pages×100건을 넘으면
+        # (장시간 중단 뒤 등) 그 사이 오래된 글은 건너뛴다 — 기본 6곳은 60페이지라 사실상 없고,
+        # 종목 서브레딧(5페이지=500건)은 10분 주기에서 닿기 어렵다. 근거 게시물 표시용이라 감수한다.
         backfilled = store.get_meta(f"backfilled:{sub}") is not None
         latest = store.latest_created(sub) if backfilled else None
         after = floor if latest is None else max(floor, latest - overlap)
         before: Optional[int] = None
         for page in range(pages):
-            if page == pages - 1 and not backfilled:
-                # 상한에 닿으면 남은 과거는 포기하고 증분으로 전환 (매 주기 재백필 방지)
-                store.set_meta(f"backfilled:{sub}", str(now))
             if page == 0 and first_page is not None:
                 data = first_page
             else:
                 data = fetch(sub, after, before)
                 store_page(data)
             items = [x for x in data.get("data") or [] if isinstance(x, dict)]
-            if len(items) < page_limit:
+            if len(items) < page_limit or page == pages - 1:
+                # 끝까지 받았거나, 상한 페이지까지 **저장에 성공했으면** 백필 완료로 보고 증분으로
+                # 전환한다(남은 과거는 포기 — 매 주기 재백필 방지). 상한 페이지 요청이 실패하면
+                # 여기 오지 않으므로 다음 주기에 백필을 다시 한다.
                 if not backfilled:
                     store.set_meta(f"backfilled:{sub}", str(now))
                 break
@@ -149,7 +165,9 @@ def collect_once(
         (sub, (lambda sub=sub: collect_sub(sub, max_pages))) for sub in subreddits
     ]
     seen = set(base)
-    for ticker in store.wanted(since=now - wanted_days * 86400, limit=wanted_limit):
+    picked = store.wanted(since=now - wanted_days * 86400, limit=wanted_limit)
+    store.mark_processed(picked, now)  # 다음 주기엔 오래 밀린 티커가 먼저 온다(순환)
+    for ticker in picked:
         for cand, alias in _candidates(ticker):
             if cand.lower() in seen:
                 continue

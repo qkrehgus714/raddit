@@ -28,7 +28,9 @@ CREATE INDEX IF NOT EXISTS posts_created ON posts(created_utc);
 CREATE INDEX IF NOT EXISTS posts_sub_created ON posts(subreddit, created_utc);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- RPC 로 조회된 티커(최근 요청 시각). 수집기가 종목 전용 서브레딧을 찾는 대상.
-CREATE TABLE IF NOT EXISTS wanted (ticker TEXT PRIMARY KEY, requested_at INTEGER NOT NULL);
+-- processed_at: 수집기가 마지막으로 처리한 시각. 주기당 상한이 있어도 오래 밀린 티커부터 돌린다.
+CREATE TABLE IF NOT EXISTS wanted (ticker TEXT PRIMARY KEY, requested_at INTEGER NOT NULL,
+                                   processed_at INTEGER);
 -- 티커 ↔ 종목 전용 서브레딧 탐색 결과. status: 'ok'(연결) / 'none'(없음·무관)
 CREATE TABLE IF NOT EXISTS ticker_subs (
     ticker     TEXT NOT NULL,
@@ -40,7 +42,8 @@ CREATE TABLE IF NOT EXISTS ticker_subs (
 );
 """
 
-_TICKER_OK = re.compile(r"^[A-Z][A-Z0-9]{0,5}$")
+# RPC 가 받는 종목 기호 범위 — BRK.B·BF-B 같은 점·하이픈 기호도 기록한다
+_TICKER_OK = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 
 
 class Store:
@@ -152,12 +155,23 @@ class Store:
                          (t, ts))
 
     def wanted(self, since: int, limit: int) -> list[str]:
-        """since 이후 요청된 티커, 최근 요청 순."""
+        """since 이후 요청된 티커 중 처리한 지 가장 오래된 것부터(한 번도 안 한 것 먼저).
+
+        주기당 상한(limit)이 있어도 순환하므로, 최근 요청이 많이 몰려도 앞선 티커가 굶지 않는다.
+        """
         with self._conn() as conn:
             rows = conn.execute("SELECT ticker FROM wanted WHERE requested_at >= ? "
-                                "ORDER BY requested_at DESC, ticker LIMIT ?",
+                                "ORDER BY processed_at IS NOT NULL, processed_at, "
+                                "requested_at DESC, ticker LIMIT ?",
                                 (int(since), int(limit))).fetchall()
         return [r[0] for r in rows]
+
+    def mark_processed(self, tickers: Iterable[str], now: int) -> None:
+        rows = [(int(now), t) for t in tickers]
+        if not rows:
+            return
+        with self._wlock, self._conn() as conn:
+            conn.executemany("UPDATE wanted SET processed_at = ? WHERE ticker = ?", rows)
 
     def sub_status(self, ticker: str, candidate: str) -> Optional[tuple[str, str, int]]:
         """(status, subreddit, checked_at) 또는 None(아직 안 찾아봄)."""
