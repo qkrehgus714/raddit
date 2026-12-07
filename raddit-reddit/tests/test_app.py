@@ -59,3 +59,17 @@ def test_rpc_key_still_enforced(tmp_path, monkeypatch):
         ok = client.get("/rpc/reddit-posts", params={"ticker": "GME"},
                         headers={"X-RPC-Key": "secret"})
     assert ok.status_code == 200
+
+
+def test_rpc_records_ticker_for_ticker_subreddit_collection(tmp_path, monkeypatch):
+    app_module = _load(tmp_path, monkeypatch)
+    with TestClient(app_module.app) as client:
+        client.get("/rpc/reddit-posts", params={"ticker": "ionq"})
+        assert app_module.STORE.wanted(since=int(time.time()) - 60, limit=10) == ["IONQ"]
+
+
+def test_rpc_unauthorized_call_does_not_record_ticker(tmp_path, monkeypatch):
+    app_module = _load(tmp_path, monkeypatch, key="k")
+    with TestClient(app_module.app) as client:
+        client.get("/rpc/reddit-posts", params={"ticker": "IONQ"})
+        assert app_module.STORE.wanted(since=0, limit=10) == []
