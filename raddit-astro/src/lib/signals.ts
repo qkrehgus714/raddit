@@ -91,7 +91,14 @@ export function holdLevel(prev: Level | null, now: SurgeVerdict | null, M: numbe
 
 export interface BaselineTable {
   snapCount: number;              // 창 안의 서로 다른 시간 스냅샷 수
+  /** 실제로 쌓인 기준선 일수 (스냅샷 수 / 24, 소수 1자리). 창이 꽉 차도 6일 — 최근 24시간은 빠진다. */
+  days?: number;
   byTicker: Map<string, number>;  // 평균 언급 (목록에 없던 시각은 0)
+}
+
+/** 시간 스냅샷 수 → 일수 (소수 1자리). 화면 라벨 "최근 N일 평균"에 그대로 쓴다. */
+export function baselineDays(snapCount: number): number {
+  return Math.round((snapCount / 24) * 10) / 10;
 }
 
 /** 기준선 창 [now−7d, now−24h). 끝을 열어 두는 이유: 현재 24h 창과 겹치면 급증이 기준선에 섞인다. */
@@ -114,7 +121,7 @@ export function computeBaseline(
   const n = stamps.size;
   const byTicker = new Map<string, number>();
   if (n) for (const [t, s] of sums) byTicker.set(t, s / n);
-  return { snapCount: n, byTicker };
+  return { snapCount: n, days: baselineDays(n), byTicker };
 }
 
 /**
@@ -283,7 +290,8 @@ export interface SignalsPayload {
   market_open: boolean;
   /** ET 벽시계 기준 현재 세션 (23/5). 야간 가격은 참고용이라 화면에 구분해 보여 준다. */
   session: MarketSession;
-  baseline: { mode: "7d" | "24h" | "mixed"; snap_count: number; coverage_7d: number };
+  /** days: 기준선에 실제로 쌓인 일수 — 라벨은 "7일"이 아니라 이 값으로 쓴다(최대 6, 최근 24시간 제외). */
+  baseline: { mode: "7d" | "24h" | "mixed"; snap_count: number; days: number; coverage_7d: number };
   persisted: boolean;             // signal_event 를 저장할 수 있는지 (DB 유무)
   items: SignalItem[];
   unrelated: UnrelatedItem[];
@@ -415,7 +423,7 @@ export function loadBaseline(db: DatabaseSync, nowSec: number): BaselineTable {
     ).all(from, to) as unknown as Array<{ ticker: string; s: number }>;
     for (const r of rows) byTicker.set(r.ticker, Number(r.s) / n);
   }
-  return { snapCount: n, byTicker };
+  return { snapCount: n, days: baselineDays(n), byTicker };
 }
 
 // ── 폴러 상태 (인메모리) ──
@@ -653,6 +661,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
       mode: !items.length ? (table && table.snapCount >= SIGNAL.MIN_BASELINE_SNAPS ? "7d" : "24h")
         : sevenD === items.length ? "7d" : sevenD === 0 ? "24h" : "mixed",
       snap_count: table?.snapCount ?? 0,
+      days: baselineDays(table?.snapCount ?? 0),
       coverage_7d: items.length ? round2(sevenD / items.length) : 0,
     },
     persisted: db != null,

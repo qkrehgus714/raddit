@@ -84,6 +84,13 @@ describe("computeBaseline — 7일 기준선", () => {
     expect(b.byTicker.get("A")).toBe(2);
   });
 
+  it("days = 실제로 쌓인 기준선 일수 (시간 스냅샷 수 / 24, 소수 1자리)", () => {
+    const rows = [];
+    for (let h = 25; h < 25 + 52; h++) rows.push(row(h, "AAA", 1)); // 52개 = 약 2.2일
+    expect(computeBaseline(rows, NOW).days).toBe(2.2);
+    expect(computeBaseline([], NOW).days).toBe(0);
+  });
+
   it("7일 전 정각은 넣고 그보다 이전은 뺀다", () => {
     const b = computeBaseline([row(168, "A", 4), row(169, "A", 100)], NOW);
     expect(b.snapCount).toBe(1);
