@@ -29,16 +29,13 @@ function sma(values: number[], n: number): number | null {
   return values.slice(-n).reduce((a, b) => a + b, 0) / n;
 }
 
+/**
+ * RSI(14) 마지막 값 — 차트(rsiSeries)와 같은 Wilder 평활. 예전에는 최근 14일 단순 합으로
+ * 따로 계산해 요약 문구의 RSI 가 차트 RSI 와 크게 달랐다(감사 C-1, 같은 데이터에서 88 vs 66).
+ */
 function rsi(closes: number[], n = 14): number | null {
-  if (closes.length < n + 1) return null;
-  let gains = 0, losses = 0;
-  const prev = closes.slice(-n - 1, -1), cur = closes.slice(-n);
-  for (let i = 0; i < n; i++) {
-    const diff = cur[i] - prev[i];
-    if (diff >= 0) gains += diff; else losses -= diff;
-  }
-  if (losses === 0) return 100;
-  return 100 - 100 / (1 + gains / losses);
+  const s = rsiSeries(closes, n);
+  return s.length ? s[s.length - 1] : null;
 }
 
 /** n일 지수이동평균 시계열 — values[n-1:] 구간에 정렬돼 반환. */
