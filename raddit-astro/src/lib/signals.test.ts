@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "./fixtures/signals-2026-12-03.json";
 import {
   SIGNAL, accel1h, classifyStage, computeBaseline, holdLevel, isPriceSpike, judgeSurge,
-  p1FromQuote, p5FromDaily, pickBaseline, pickUnrelated, tickerFlags,
+  p1FromQuote, p5FromDaily, pickBaseline, pickUnrelated, refreshScreenerForSession, tickerFlags,
 } from "./signals";
 
 const H = 3600;
@@ -283,5 +283,47 @@ describe("pickUnrelated — 레딧 밖 급등 (D9·§5.3)", () => {
       mentions: new Map(), baseline: () => ({ value: 0, src: "24h" }), signalTickers: new Set(),
     });
     expect(out.map(u => [u.ticker, u.source])).toEqual([["VGAS", "screener"]]);
+  });
+});
+
+describe("refreshScreenerForSession — 야간엔 스크리너 종목 시세를 다시 받는다 (N4)", () => {
+  // 스크리너(day_gainers 등)는 overnightPrice 를 받지 않아 야간에 PREPRE + 전 거래일 등락을 준다
+  const sq = (state: string, pct: number, ext: number | null = null) => ({
+    price: 10, ext_price: ext, day_change_pct: pct, market_state: state, avg_vol_10d: 1e6,
+    name: "Co", quote_type: "EQUITY", regular_time: null,
+  }) as never;
+
+  it("야간이면 screener 출처만 v7 시세로 바꾸고 출처는 유지한다", async () => {
+    const pool = new Map<string, { q: never; source: "watch" | "screener" }>([
+      ["FRI", { q: sq("PREPRE", 40), source: "screener" }],
+      ["W", { q: sq("OVERNIGHT", 1, 10.5), source: "watch" }],
+    ]);
+    const asked: string[][] = [];
+    await refreshScreenerForSession(pool, "overnight", async (ts) => {
+      asked.push(ts);
+      return new Map([["FRI", sq("OVERNIGHT", 40, 10.1)]]);
+    });
+    expect(asked).toEqual([["FRI"]]);
+    expect((pool.get("FRI")!.q as any).market_state).toBe("OVERNIGHT");
+    expect(pool.get("FRI")!.source).toBe("screener");
+    // 금요일 +40% 가 아니라 야간 체결가 기준(+1%)으로 판정된다
+    const now = Date.parse("2026-12-07T05:30:00Z") / 1000;
+    const out = pickUnrelated([...pool].map(([ticker, { q, source }]) => ({ ticker, quote: q, source, p5: null })),
+      { mentions: new Map(), baseline: () => ({ value: 0, src: "24h" }), signalTickers: new Set(), nowSec: now });
+    expect(out.map(u => u.ticker)).toEqual([]);
+  });
+
+  it("야간에 다시 받지 못한 스크리너 종목은 뺀다 (지난 거래일 값을 보여 주지 않게)", async () => {
+    const pool = new Map([["FRI", { q: sq("PREPRE", 40), source: "screener" as const }]]);
+    await refreshScreenerForSession(pool, "overnight", async () => new Map());
+    expect(pool.size).toBe(0);
+  });
+
+  it("야간이 아니면 아무것도 하지 않는다", async () => {
+    const pool = new Map([["A", { q: sq("REGULAR", 12), source: "screener" as const }]]);
+    let called = false;
+    await refreshScreenerForSession(pool, "regular", async () => { called = true; return new Map(); });
+    expect(called).toBe(false);
+    expect(pool.size).toBe(1);
   });
 });
