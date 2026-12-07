@@ -18,8 +18,13 @@ if [ -d "$STAGE/web" ]; then
   mv "$STAGE/web" "$ROOT/web"
 fi
 # reddit: 코드 + 의존성
+# pip 는 raddit 권한으로 돌린다. venv 는 raddit 소유라 root 로 venv/bin/pip 를 실행하면
+# 서비스 계정이 고쳐 둔 코드가 root 로 돈다(감사 B-2). 패키지 설치 스크립트도 root 로 돌지 않는다.
 if [ -d "$STAGE/reddit" ]; then
-  "$ROOT/venv/bin/pip" install -q -r "$STAGE/reddit/requirements.txt"
+  REQ=$(mktemp)
+  install -m 644 "$STAGE/reddit/requirements.txt" "$REQ"
+  runuser -u raddit -- env HOME=/var/lib/raddit PIP_NO_CACHE_DIR=1 "$ROOT/venv/bin/pip" install -q -r "$REQ"
+  rm -f "$REQ"
   rm -rf "$ROOT/reddit"; mv "$STAGE/reddit" "$ROOT/reddit"
 fi
 chown -R raddit:raddit "$ROOT/web" "$ROOT/reddit"
