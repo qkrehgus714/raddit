@@ -8,6 +8,8 @@ raddit-next/
 # build artifacts
 raddit-astro/dist/
 raddit-astro/.astro/
+# 루트에서 astro 를 돌리면 생기는 타입 생성물 (감사 C-8)
+.astro/
 raddit-astro/node_modules/
 raddit-reddit/__pycache__/
 
