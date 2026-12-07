@@ -304,7 +304,8 @@ export async function attachBidAskBatch(items: MentionItem[], chunkSize = 40, co
 // ── 테마 태그 (#85, #87, #89) ──
 // GICS 섹터(#81)는 "AI"처럼 여러 산업에 걸친 테마를 표현할 수 없어, 큐레이션된
 // 티커→테마 매핑으로 대체한다. 네트워크 호출이 없어 즉시 태깅되며, 한 티커가
-// 여러 테마에 속할 수 있다. 신규/편입 종목은 목록을 사람이 직접 갱신해야 한다.
+// 여러 테마에 속할 수 있다(예: LOT=로터스 테크놀로지는 중국 전기차라 두 테마). 신규/편입 종목은
+// 목록을 사람이 직접 갱신해야 한다.
 const THEME_TICKERS: Record<string, string[]> = {
   "반도체": ["NVDA","AMD","INTC","TSM","AVGO","QCOM","MU","TXN","ARM","ASML","AMAT","LRCX","KLAC","MRVL","ON","NXPI","STM","SMCI","WOLF",
     "AAOI","AMKR","MRAM","SNDK","SNPS","TER","SOXL","SOXS","SOXX","SMH"],
@@ -339,7 +340,9 @@ const CRYPTO_THEME_TICKERS: Record<string, string[]> = {
   "레이어1": ["BTC","ETH","SOL","ADA","DOT","ATOM","NEAR","AVAX","ALGO","XLM","TRX","NEO","HBAR","ONE","APT","SUI","XMR","BNB"],
   "밈코인": ["DOGE","SHIB","BONK","TRUMP","PEPE","FLOKI","WIF","MEME"],
   "디파이": ["AAVE","UNI","LINK","MKR","COMP","LRC","BAL","CRV","SUSHI"],
-  "스테이블코인": ["USDT","USDC","DAI","PAX","PAXG","TUSD","FDUSD","WBTC"],
+  "스테이블코인": ["USDT","USDC","DAI","PAX","TUSD","FDUSD"],
+  // 가격이 달러에 고정되지 않으므로 스테이블코인이 아니다(감사 C-4): WBTC=BTC 래핑, PAXG=금 1온스 연동
+  "래핑·실물연동 토큰": ["WBTC","PAXG"],
   "AI코인": ["FET","AGIX","RNDR","TAO","OCEAN","GRT"],
 };
 const TICKER_THEMES = new Map<string, string[]>();
