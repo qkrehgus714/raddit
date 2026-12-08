@@ -3,6 +3,7 @@ raddit-reddit — 레딧 게시물 RPC 마이크로서비스.
 
 레딧 직접 접근이 막혀(2026-11~), 공개 아카이브 Arctic Shift 에서 6개 서브레딧의
 최신 글을 주기적으로 받아 SQLite 에 쌓고(collector.py), RPC 는 DB 조회만 한다.
+최근 7일 안에 조회된 티커는 이름이 같은 종목 전용 서브레딧(r/IonQ·r/GME 등)도 찾아 수집한다.
 외부 호출이 RPC 경로에 없으므로 응답은 수 ms 이고, 수집이 실패해도 마지막 데이터를 준다.
 
 엔드포인트
@@ -22,6 +23,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -119,4 +121,8 @@ def reddit_posts(
 ) -> dict:
     _check_key(x_rpc_key)
     t = ticker.strip().upper()
+    try:
+        STORE.want(t)  # 수집기가 이 종목의 전용 서브레딧(r/IonQ 등)을 찾아 함께 수집한다
+    except sqlite3.Error:  # 기록 실패(디스크 부족 등)가 기존 게시물 조회를 막지 않게
+        log.warning("티커 기록 실패: %s", t, exc_info=True)
     return {"ticker": t, "posts": STORE.query(t, limit=limit, retention_days=RETENTION_DAYS)}
