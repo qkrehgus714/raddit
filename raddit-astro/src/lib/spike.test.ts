@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { judgeSpike, isMarketWindow, marketSession, spikePrice, SPIKE } from "./spike";
+import { judgeSpike, isMarketWindow, isTradingDay, marketSession, spikePrice, SPIKE } from "./spike";
 import type { SpikeSnapshot } from "./spike";
 
 /** now 기준 minAgo분 전 스냅샷 생성 헬퍼 */
@@ -130,6 +130,32 @@ describe("marketSession — 23/5 세션 구분 (2026-12-06 Nasdaq 야간 세션 
   it("금요일 20:00 이후는 야간 없음", () => expect(at("2026-12-12T02:30:00Z")).toBe("closed")); // 금 21:30
   it("토요일은 휴장", () => expect(at("2026-12-12T15:00:00Z")).toBe("closed"));
   it("서머타임(EDT)도 ET 벽시계 기준", () => expect(at("2026-07-16T01:00:00Z")).toBe("overnight")); // 수 21:00 EDT
+});
+
+describe("휴장일·조기폐장 달력 (N6)", () => {
+  // 2026-12-25(금) 성탄절 휴장, 2026-12-24(목) 13:00 조기폐장. 12월은 EST(UTC-5).
+  const at = (iso: string) => marketSession(new Date(iso));
+  it("휴장일 낮은 휴장", () => expect(at("2026-12-25T15:00:00Z")).toBe("closed")); // 금 10:00
+  it("휴장일 새벽 야간 세션도 없다 (휴장일 몫)", () => expect(at("2026-12-25T06:00:00Z")).toBe("closed")); // 금 01:00
+  it("휴장 전날 21:00 야간 세션 없음 (휴장일 몫)", () => expect(at("2026-12-25T02:30:00Z")).toBe("closed")); // 목 21:30
+  it("조기폐장일 13:00 부터 애프터", () => expect(at("2026-12-24T18:30:00Z")).toBe("post")); // 목 13:30
+  it("조기폐장일 12:00 은 정규", () => expect(at("2026-12-24T17:00:00Z")).toBe("regular"));
+  it("조기폐장일 애프터는 17:00 까지", () => expect(at("2026-12-24T22:30:00Z")).toBe("closed")); // 목 17:30
+  // 2027-01-18(월) MLK 휴장: 일 21:00 은 월요일 몫이라 없음, 월 21:00 은 화요일 몫이라 있음
+  it("월요일 휴장: 일요일 밤 야간 없음", () => expect(at("2027-01-18T02:30:00Z")).toBe("closed")); // 일 21:30
+  it("월요일 휴장: 월요일 21:00 야간 재개", () => expect(at("2027-01-19T02:30:00Z")).toBe("overnight")); // 월 21:30
+  it("평소 금요일 정규장은 그대로", () => expect(at("2026-12-18T15:00:00Z")).toBe("regular"));
+  it("isMarketWindow: 휴장일 false", () => expect(isMarketWindow(new Date("2026-12-25T15:00:00Z"))).toBe(false));
+  it("isMarketWindow: 조기폐장일 17:00 이후 false", () =>
+    expect(isMarketWindow(new Date("2026-12-24T22:30:00Z"))).toBe(false));
+  it("isMarketWindow: 조기폐장일 16:30 true", () =>
+    expect(isMarketWindow(new Date("2026-12-24T21:30:00Z"))).toBe(true));
+  it("isTradingDay", () => {
+    expect(isTradingDay("2026-12-25")).toBe(false);
+    expect(isTradingDay("2026-12-26")).toBe(false); // 토
+    expect(isTradingDay("2026-12-28")).toBe(true);
+    expect(isTradingDay("2027-07-05")).toBe(false); // 독립기념일 대체
+  });
 });
 
 describe("isMarketWindow", () => {
