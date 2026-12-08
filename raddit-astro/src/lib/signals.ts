@@ -343,6 +343,29 @@ export const SCREENER = {
 let poolCache: { at: number; rows: PoolRow[] } | null = null;
 
 /**
+ * 야간 세션이면 스크리너 출처 종목의 시세를 v7 quote(overnightPrice=true)로 다시 받아 바꾼다 (N4).
+ * 스크리너는 overnightPrice 를 받지 않아 야간에 PREPRE + **지난 거래일 등락**을 준다 — 그대로 두면
+ * 일요일 밤 '레딧 밖 급등'이 금요일 급등주로 채워진다(12-07 실측 28건). 다시 받지 못한 종목은
+ * 지난 거래일 값을 보여 주지 않도록 뺀다. 출처(source)는 그대로 둔다.
+ */
+export async function refreshScreenerForSession(
+  pool: Map<string, { q: SpikeQuote; source: PoolRow["source"] }>,
+  session: MarketSession,
+  fetchQuotes: (tickers: string[]) => Promise<Map<string, SpikeQuote>>,
+): Promise<void> {
+  if (session !== "overnight") return;
+  const tickers = [...pool].filter(([, v]) => v.source === "screener").map(([t]) => t);
+  if (!tickers.length) return;
+  let fresh = new Map<string, SpikeQuote>();
+  try { fresh = await fetchQuotes(tickers); } catch { /* 실패 = 전부 뺀다 */ }
+  for (const t of tickers) {
+    const q = fresh.get(t);
+    if (q) pool.set(t, { q, source: "screener" });
+    else pool.delete(t);
+  }
+}
+
+/**
  * 실제 공급원: 모집단 = 스크리너 상위 ∪ 오늘 급등 감지(spike.ts) ∪ 언급 상위 120.
  * 모집단 시세·5일 종가는 15분 캐시한다. 신호 목록·기준선 필터는 매 회차 다시 적용한다.
  */
@@ -357,6 +380,7 @@ async function realUnrelatedSource(ctx: UnrelatedCtx): Promise<UnrelatedItem[]> 
         console.warn(`[signals] 스크리너 ${id} 실패:`, e instanceof Error ? e.message : e);
       }
     }
+    await refreshScreenerForSession(quotes, marketSession(new Date(nowMs)), up.fetchSpikeQuotes);
     const today = etDay(ctx.nowSec);
     const watch = new Set<string>([
       ...getAlerts().alerts.filter(a => etDay(a.detected_at) === today).map(a => a.ticker),
