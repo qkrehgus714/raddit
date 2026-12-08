@@ -76,6 +76,8 @@ describe("loadBaseline — SQL 이 순수 함수와 같은 값을 낸다", () =>
     const pure = computeBaseline(rows, NOW);
     expect(sql.snapCount).toBe(pure.snapCount);
     expect(sql.snapCount).toBe(6 * 24); // (t−24h, t−168h] 정각들 = 25..168h 전 = 144개
+    expect(sql.days).toBe(pure.days);
+    expect(sql.days).toBe(6); // 창이 꽉 차도 "7일"이 아니라 24시간 전까지 6일치
     for (const t of ["AAA", "BBB"]) expect(sql.byTicker.get(t)).toBeCloseTo(pure.byTicker.get(t)!, 9);
   });
 
@@ -160,6 +162,7 @@ describe("computeSignals — 1회 계산", () => {
     expect(p.items[0]).toMatchObject({ baseline: 0.2, baseline_src: "7d", level: "strong" });
     expect(p.baseline.mode).toBe("7d");
     expect(p.baseline.coverage_7d).toBe(1);
+    expect(p.baseline.days).toBe(2); // 48 스냅샷 = 2일치 — 화면 라벨에 그대로 쓴다
   });
 
   it("히스테리시스: 하한 바로 아래로 내려가도 바로 꺼지지 않는다", async () => {

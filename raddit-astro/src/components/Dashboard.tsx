@@ -120,7 +120,12 @@ export default function Dashboard() {
   const [sigRows, setSigRows] = createSignal<SignalRow[]>([]);
   const [sigUnrelated, setSigUnrelated] = createSignal<UnrelatedRow[]>([]);
   const [sigAt, setSigAt] = createSignal("");
-  const [sigBaseline, setSigBaseline] = createSignal<{ mode: string; coverage_7d: number } | null>(null);
+  const [sigBaseline, setSigBaseline] = createSignal<{ mode: string; coverage_7d: number; days?: number } | null>(null);
+  /** 기준선 라벨 — "7일"이 아니라 실제로 쌓인 일수 (S1). */
+  const baselineLabel = () => {
+    const d = sigBaseline()?.days;
+    return d != null && d > 0 ? `최근 ${d}일 평균 (지난 24시간 제외)` : "최근 며칠 평균 (지난 24시간 제외)";
+  };
   // 23/5 거래(2026-12-06~): 서버가 ET 벽시계로 판정한 현재 세션. 야간 가격은 참고용으로 구분해 보인다.
   type Session = "overnight" | "pre" | "regular" | "post" | "closed";
   const [sigSession, setSigSession] = createSignal<Session | null>(null);
@@ -197,7 +202,7 @@ export default function Dashboard() {
           )}</For>
           <br /><span class="name">{r.name || ""}</span></td>
         <td><strong>{r.mentions}</strong>
-          <span class={r.baseline_src === "7d" ? "dim" : "sig-temp"} title={r.baseline_src === "7d" ? "최근 7일 평균" : "7일 이력이 쌓이기 전 임시 기준선 (하루 전 24시간 언급)"}>
+          <span class={r.baseline_src === "7d" ? "dim" : "sig-temp"} title={r.baseline_src === "7d" ? baselineLabel() : "이력이 2일치 쌓이기 전 임시 기준선 (하루 전 24시간 언급)"}>
             {" · 평소 "}{r.baseline.toFixed(r.baseline < 10 ? 1 : 0)}{r.baseline_src === "7d" ? "" : " (전일)"}
           </span>
           <br /><span class="dim">×{r.ratio.toFixed(1)}</span></td>
@@ -1232,6 +1237,8 @@ export default function Dashboard() {
               <span class="hint sig-at">
                 {sigAt() ? `${sigAt()} 기준` : sigLoading() ? "불러오는 중…" : ""}
                 {sigBaseline() && sigBaseline()!.mode !== "7d" ? " · 기준선 일부 임시(전일)" : ""}
+                {sigBaseline() && sigBaseline()!.mode !== "24h" && (sigBaseline()!.days ?? 0) > 0 && sigBaseline()!.days! < 6
+                  ? ` · 평소 기준 ${sigBaseline()!.days}일치 (6일까지 채우는 중)` : ""}
                 {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span></> : null}
               </span>
             </div>
@@ -1264,7 +1271,7 @@ export default function Dashboard() {
               <table>
                 <thead><tr>
                   <th>단계</th><th class="left">종목</th>
-                  <th title="현재 24시간 언급 · 평소(7일 평균, 임시면 전일) · 배수">언급</th>
+                  <th title={`현재 24시간 언급 · 평소(${baselineLabel()}, 임시면 전일) · 배수`}>언급</th>
                   <th>순위변동</th><th>당일</th><th>5일</th><th class="left">첫 포착</th>
                   <th class="left">뉴스</th><th>숏 비중</th>
                 </tr></thead>
