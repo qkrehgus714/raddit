@@ -14,7 +14,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { getDb, openReadOnly } from "./db";
 import * as up from "./upstream";
 import type { MentionItem, SpikeQuote } from "./upstream";
-import { checkNews, etDay, getAlerts, isMarketWindow, marketSession, SPIKE } from "./spike";
+import { checkNews, etDay, isMarketWindow, marketSession, SPIKE } from "./spike";
 import type { MarketSession } from "./spike";
 import { getDaily, peekFinraShortMap } from "./services";
 
@@ -36,7 +36,7 @@ export const SIGNAL = {
   STAGE_P5: 20,                 // D4: p5 ≥ 20 → 진행
   UNRELATED_P1: 10,             // D9: 가격 급등 = p1 ≥ 10 OR p5 ≥ 25
   UNRELATED_P5: 25,
-  MIN_AVG_VOL: 50_000,          // 가격 급등 소형주 노이즈 컷 (spike.ts 와 같은 값)
+  MIN_AVG_VOL: 50_000,          // 가격 급등 소형주 노이즈 컷 (10일 평균 주식수)
   ACCEL_MIN: 5,                 // "가속 중" 배지: accel_1h ≥ max(5, M/6)
   ACCEL_FRAC: 1 / 6,
   POLL_MS: 90_000,
@@ -384,7 +384,7 @@ export async function refreshScreenerForSession(
 }
 
 /**
- * 실제 공급원: 모집단 = 스크리너 상위 ∪ 오늘 급등 감지(spike.ts) ∪ 언급 상위 120.
+ * 실제 공급원: 모집단 = 스크리너 상위 ∪ 언급 상위 120.
  * 모집단 시세·5일 종가는 15분 캐시한다. 신호 목록·기준선 필터는 매 회차 다시 적용한다.
  */
 async function realUnrelatedSource(ctx: UnrelatedCtx): Promise<UnrelatedItem[]> {
@@ -401,7 +401,6 @@ async function realUnrelatedSource(ctx: UnrelatedCtx): Promise<UnrelatedItem[]> 
     await refreshScreenerForSession(quotes, marketSession(new Date(nowMs)), up.fetchSpikeQuotes);
     const today = etDay(ctx.nowSec);
     const watch = new Set<string>([
-      ...getAlerts().alerts.filter(a => etDay(a.detected_at) === today).map(a => a.ticker),
       ...[...ctx.mentions.values()].sort((a, b) => b.mentions - a.mentions).slice(0, SPIKE.WATCH_MAX).map(m => m.ticker),
     ]);
     const need = [...watch].filter(t => !quotes.has(t));
@@ -776,7 +775,7 @@ function runOnce(): Promise<SignalsPayload> {
   return inflight;
 }
 
-// ── 폴링 루프 (spike.ts 와 같은 모양) ──
+// ── 폴링 루프 ──
 
 let failStreak = 0;
 

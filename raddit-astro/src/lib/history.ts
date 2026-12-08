@@ -255,8 +255,6 @@ export async function collectOnce(
 }
 
 // ── 폴링 루프 ──
-// ensureSpikeWatch 와 같은 모양을 유지한다. 두 폴러가 다르게 생기면 읽는 사람이
-// 매번 둘을 비교해야 한다.
 
 /**
  * 다음 수집까지 기다릴 시간.
