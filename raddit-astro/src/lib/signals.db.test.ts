@@ -111,6 +111,16 @@ describe("openReadOnly — dev 가 prod 이력을 읽기 전용으로 (D11)", ()
 });
 
 describe("computeSignals — 1회 계산", () => {
+  it("오집계로 확인된 짧은 티커(AG·PB·SF·GLP·ATS)는 신호에서 뺀다 (S4)", async () => {
+    const p = await computeSignals(deps({
+      mentions: [mention("AG", 34, 1), mention("PB", 15, 1), mention("SF", 10, 1), mention("GLP", 17, 2),
+        mention("ATS", 9, null), mention("CRWD", 21, 1)],
+      quotes: { CRWD: { day_change_pct: 7.4 } },
+    }), NOW * 1000);
+    expect(p.items.map(i => i.ticker)).toEqual(["CRWD"]);
+    expect(p.events.map(e => e.ticker)).toEqual(["CRWD"]);
+  });
+
   it("급증 종목만 단계와 함께 나오고 이벤트가 저장된다", async () => {
     const p = await computeSignals(deps({
       mentions: [mention("CRWD", 21, 1), mention("NVDA", 558, 404), mention("IONQ", 7, null)],

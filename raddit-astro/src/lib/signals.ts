@@ -53,6 +53,16 @@ export const SIGNAL = {
     "IT", "ES", "YOU", "PR", "AGI", "ARR", "AM", "GOAT", "TIL", "ALL", "ONE", "ON", "SO",
     "BIG", "RUN", "LOVE", "DD", "CEO", "EV", "AI", "OPEN", "NOW", "IQ",
   ]),
+  /**
+   * 신호에서 아예 빼는 티커 (S4). 언급이 거의 전부 종목이 아닌 다른 뜻으로 확인된 것만 넣는다 —
+   * 꼬리표(WORD_TICKERS)로는 '급증' 등급이 그대로 떠서 상위를 차지했다.
+   * 근거: 2026-12-07 Arctic Shift 댓글 표본(wallstreetbets·pennystocks 최근 4일, 대문자 토큰 일치분)
+   *   AG  29/29 Attorney General(엔비디아·젠슨 황 수사 화제)   PB  20/20 PB&J(땅콩버터)
+   *   SF   9/9  SF-86 서식·San Francisco                    GLP 18/18 GLP-1(비만약)
+   *   ATS  7/7  대체거래시스템(야간 거래 화제)
+   * 실제 종목 이야기가 늘면 다시 표본을 보고 빼야 한다. 전체 언급 목록(/api/data)에는 남는다.
+   */
+  NOISE_TICKERS: new Set(["AG", "PB", "SF", "GLP", "ATS"]),
 } as const;
 
 export type Level = "strong" | "surge" | "watch";
@@ -572,6 +582,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   interface Cand { it: MentionItem; rank: number; base: { value: number; src: BaselineSrc }; v: SurgeVerdict | null; level: Level; }
   const cands: Cand[] = [];
   mentions.forEach((it, i) => {
+    if (SIGNAL.NOISE_TICKERS.has(it.ticker)) return;
     const prev = states.get(it.ticker)?.level ?? null;
     if (it.mentions < SIGNAL.LEVELS.watch.minM * SIGNAL.HOLD_M_FRAC && !prev) return;
     const base = pickBaseline(table, it.ticker, it.mentions_24h_ago);
