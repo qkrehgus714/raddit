@@ -1,0 +1,54 @@
+name: PR checks
+
+# PR 마다 웹(raddit-astro) 테스트·타입 검사·빌드와 레딧 수집기(raddit-reddit) 테스트를 돌린다.
+# 배포(deploy.yml)와는 독립 — 서버에 아무것도 보내지 않는다.
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: web (vitest · astro check · build)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: raddit-astro
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # deploy.yml 과 같은 이유: Node 22 기본 npm(10.x)은 이 의존성 트리에서 arborist 오류로 실패한다
+      - name: Use npm 11
+        run: npm install -g npm@11.16.0
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Test (vitest)
+        run: npm test
+      - name: Type check (astro check)
+        run: npx astro check
+      - name: Build
+        run: npm run build
+
+  reddit:
+    name: reddit (pytest)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: raddit-reddit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Test (pytest)
+        run: python -m pytest -q
