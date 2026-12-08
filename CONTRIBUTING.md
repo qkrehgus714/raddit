@@ -138,3 +138,5 @@ chore: 의존성 업데이트
 - 실제 배포 흐름: `dev` 푸시 → 개발환경, `dev → main` PR 병합 → 프로덕션(AWS Lightsail, 릴리스 태그 vX.Y.0 자동 생성).
   - 운영: https://raddit.43-200-205-8.sslip.io · 개발: https://raddit-dev.43-200-205-8.sslip.io
   - 서버 구성·최초 설치는 `deploy/aws/` 참고 (비밀값은 서버 `/etc/raddit/<env>.env` 에만 둔다)
+
+수고하셨습니다.
