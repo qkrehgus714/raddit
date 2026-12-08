@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { getDb, closeDb, isDbReady, loadSqlite, type SqliteModule } from "./db";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /**
  * db.ts 의 계약은 하나다: **앱을 죽이지 않는다.**
@@ -124,5 +127,32 @@ describe("loadSqlite", () => {
     const mod = loadSqlite();
     if (mod == null) return;
     expect(typeof mod.DatabaseSync).toBe("function");
+  });
+});
+
+describe("마이그레이션 — 기존 DB 에 칼럼 추가 (N7)", () => {
+  it("ext_price 칼럼이 없는 옛 quote_snap 에 칼럼을 붙이고 기존 행은 그대로 둔다", () => {
+    const mod = loadSqlite();
+    if (mod == null) return;
+    const path = join(mkdtempSync(join(tmpdir(), "raddit-mig-")), "raddit.db");
+    const old = new mod.DatabaseSync(path);
+    old.exec(`CREATE TABLE quote_snap (ts INTEGER NOT NULL, ticker TEXT NOT NULL, price REAL,
+      day_change_pct REAL, volume INTEGER, avg_vol_10d INTEGER, market_state TEXT,
+      bid REAL, ask REAL, bid_size INTEGER, ask_size INTEGER, PRIMARY KEY (ts, ticker))`);
+    old.exec("INSERT INTO quote_snap (ts, ticker, price, market_state) VALUES (1000, 'ASTS', 4.12, 'REGULAR')");
+    old.close();
+
+    process.env.RADDIT_DB_PATH = path;
+    const db = getDb()!;
+    expect(db).not.toBeNull();
+    const cols = (db.prepare("PRAGMA table_info(quote_snap)").all() as any[]).map(c => c.name);
+    expect(cols).toContain("ext_price");
+    expect(db.prepare("SELECT ticker, price, ext_price FROM quote_snap").all())
+      .toEqual([{ ticker: "ASTS", price: 4.12, ext_price: null }]);
+
+    // 두 번째 기동도 문제없다 (이미 있는 칼럼은 건너뜀)
+    closeDb();
+    process.env.RADDIT_DB_PATH = path;
+    expect(getDb()).not.toBeNull();
   });
 });

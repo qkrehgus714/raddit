@@ -123,6 +123,19 @@ describe("saveQuoteSnap", () => {
     expect(rows[0].price).toBeCloseTo(4.55, 5);
   });
 
+  it("장외·야간 가격을 세션과 함께 저장한다 (N7)", () => {
+    const db = getDb()!;
+    saveQuoteSnap(db, 1000, new Map([
+      ["SOXS", quote(4.12, { ext_price: 4.3, market_state: "OVERNIGHT" })],
+      ["ASTS", quote(5, { ext_price: null })],
+    ]));
+    const rows = db.prepare("SELECT ticker, ext_price, market_state FROM quote_snap ORDER BY ticker").all();
+    expect(rows).toEqual([
+      { ticker: "ASTS", ext_price: null, market_state: "REGULAR" },
+      { ticker: "SOXS", ext_price: 4.3, market_state: "OVERNIGHT" },
+    ]);
+  });
+
   it("호가를 저장한다 — 체결 모델이 스프레드를 알아야 한다", () => {
     const db = getDb()!;
     saveQuoteSnap(db, 1000, new Map([["ASTS", quote(4.12)]]));

@@ -42,7 +42,7 @@ const DEFAULT_PATH = "./data/raddit.db";
 
 /**
  * 스키마. 마이그레이션 도구는 두지 않는다 — 테이블 두 개짜리에는 과하다.
- * 컬럼이 늘면 ALTER TABLE 을 한 줄 추가한다.
+ * 컬럼이 늘면 여기와 ADDED_COLUMNS(아래 migrate) 양쪽에 한 줄씩 추가한다.
  *
  * PK 가 (ts, ticker) 인 이유: INSERT OR REPLACE 가 같은 시각·같은 종목을 덮으므로
  * 수집이 두 번 돌아도 행이 늘지 않는다. 인덱스는 반대 순서로 하나 더 두는데,
@@ -74,6 +74,9 @@ CREATE TABLE IF NOT EXISTS quote_snap (
   ask            REAL,
   bid_size       INTEGER,
   ask_size       INTEGER,
+  -- 장외가 (N7). market_state 에 맞는 세션 가격: PRE=프리, POST·POSTPOST·CLOSED=애프터,
+  -- OVERNIGHT=야간(야후 기준 Blue Ocean ATS 체결가). 체결이 없으면 NULL. 소급 불가라 바로 쌓는다.
+  ext_price      REAL,
   PRIMARY KEY (ts, ticker)
 );
 
@@ -106,6 +109,22 @@ CREATE TABLE IF NOT EXISTS signal_event (
 CREATE INDEX IF NOT EXISTS idx_signal_event_at ON signal_event(detected_at);
 `;
 
+/**
+ * 기존 DB 에 나중에 생긴 칼럼을 붙인다. CREATE TABLE IF NOT EXISTS 는 있는 테이블을 건드리지
+ * 않으므로 칼럼 추가는 여기서 한다. ADD COLUMN 은 SQLite 에서 메타데이터만 바꾸므로(행 재작성
+ * 없음) 큰 DB 에서도 즉시 끝나고, 기존 행의 새 칼럼은 NULL 이다. 이미 있으면 건너뛴다.
+ */
+const ADDED_COLUMNS: Array<{ table: string; column: string; type: string }> = [
+  { table: "quote_snap", column: "ext_price", type: "REAL" },
+];
+
+export function migrate(handle: DatabaseSync): void {
+  for (const { table, column, type } of ADDED_COLUMNS) {
+    const cols = (handle.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(c => c.name);
+    if (!cols.includes(column)) handle.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+}
+
 let db: DatabaseSync | null = null;
 /** 한 번 실패하면 기억한다 — 매 주기 재시도하며 로그를 채우지 않게. */
 let openFailed = false;
@@ -136,6 +155,7 @@ export function getDb(loader: () => SqliteModule | null = loadSqlite): DatabaseS
     // 수집이 도는 동안에도 읽기가 막히지 않게. :memory: 는 WAL 을 지원하지 않는다.
     if (path !== ":memory:") handle.exec("PRAGMA journal_mode = WAL");
     handle.exec(SCHEMA);
+    migrate(handle);
     db = handle;
     return db;
   } catch (e) {
