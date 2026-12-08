@@ -1436,12 +1436,12 @@ export default function Dashboard() {
               <h3 class="dlg-sub">재무 하이라이트 <Show when={fund()?.financials?.as_of}><span class="dlg-note">{fund()!.financials!.as_of} 기준</span></Show></h3>
               <Show when={fund()?.financials} fallback={<p class="dlg-status">재무 데이터가 없습니다</p>}>
                 <div class="ind-grid">
-                  <div class="ind"><div class="label">매출 TTM</div><div class="value">{fmtM(fund()!.financials!.revenues_ttm)}</div></div>
-                  <div class="ind"><div class="label">순이익 TTM</div><div class="value">{fmtM(fund()!.financials!.net_income_ttm)}</div></div>
+                  <div class="ind"><div class="label">매출<Show when={fund()!.financials!.periods?.revenues}><span class="dlg-note"> ({fund()!.financials!.periods!.revenues})</span></Show></div><div class="value">{fmtM(fund()!.financials!.revenues_ttm)}</div></div>
+                  <div class="ind"><div class="label">순이익<Show when={fund()!.financials!.periods?.net_income}><span class="dlg-note"> ({fund()!.financials!.periods!.net_income})</span></Show></div><div class="value">{fmtM(fund()!.financials!.net_income_ttm)}</div></div>
                   <div class="ind"><div class="label">총자산</div><div class="value">{fmtM(fund()!.financials!.total_assets)}</div></div>
                   <div class="ind"><div class="label">EPS</div><div class="value">{fund()!.financials!.eps != null ? "$" + fund()!.financials!.eps.toFixed(2) : "-"}</div></div>
                   <div class="ind"><div class="label">현금·단기투자</div><div class="value">{fmtM(fund()!.financials!.cash)}</div></div>
-                  <div class="ind"><div class="label">영업현금흐름 TTM</div><div class="value">{fmtM(fund()!.financials!.operating_cf_ttm)}</div></div>
+                  <div class="ind"><div class="label">영업현금흐름<Show when={fund()!.financials!.periods?.operating_cf}><span class="dlg-note"> ({fund()!.financials!.periods!.operating_cf})</span></Show></div><div class="value">{fmtM(fund()!.financials!.operating_cf_ttm)}</div></div>
                 </div>
               </Show>
               <h3 class="dlg-sub">SEC 공시</h3>
