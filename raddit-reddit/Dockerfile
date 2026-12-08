@@ -9,7 +9,10 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # 애플리케이션 코드
-COPY app.py reddit.py ./
+COPY *.py ./
+# SQLite 저장 위치 (볼륨을 붙일 것)
+ENV REDDIT_DB_PATH=/data/reddit.db
+RUN mkdir -p /data
 
 # Railway/Heroku 등은 PORT 환경변수를 주입한다. 로컬 기본은 8000.
 ENV PORT=8000
@@ -17,7 +20,7 @@ ENV PYTHONUNBUFFERED=1
 EXPOSE 8000
 
 # non-root 로 실행
-RUN useradd -r -s /bin/false appuser && chown -R appuser /app
+RUN useradd -r -s /bin/false appuser && chown -R appuser /app /data
 USER appuser
 
 # uvicorn 단일 프로세스. 트래픽이 커지면 worker 수 조정.

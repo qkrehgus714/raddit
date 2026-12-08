@@ -1,0 +1,29 @@
+{
+  "_note": "설계 §9 표(2026-12-03 14:06 UTC 프리마켓, 임시 기준선=mentions_24h_ago)를 옮긴 회귀 기준. expect 는 D1~D13 추천값 적용 결과. QBTS·QUBT·ARQQ·AIXI·VGAS 는 레딧 무관, UPRO 는 ETF 라 '조기'에서 빠진다(D7), TIL 은 단어 티커 꼬리표만 붙는다(D6).",
+  "rows": [
+    { "ticker": "CRM",  "mentions": 84,  "mentions_24h_ago": 2,    "p1": -9.0,  "p5": -0.5,  "expect": { "level": "strong", "stage": "down" } },
+    { "ticker": "SNOW", "mentions": 60,  "mentions_24h_ago": 5,    "p1": 4.7,   "p5": 10.2,  "expect": { "level": "strong", "stage": "early" } },
+    { "ticker": "CRWD", "mentions": 21,  "mentions_24h_ago": 1,    "p1": 7.4,   "p5": 13.5,  "expect": { "level": "strong", "stage": "active" } },
+    { "ticker": "PANW", "mentions": 19,  "mentions_24h_ago": 1,    "p1": 8.9,   "p5": 14.6,  "expect": { "level": "surge",  "stage": "active" } },
+    { "ticker": "BB",   "mentions": 19,  "mentions_24h_ago": 1,    "p1": 3.7,   "p5": 26.4,  "expect": { "level": "surge",  "stage": "active" } },
+    { "ticker": "ECC",  "mentions": 15,  "mentions_24h_ago": 1,    "p1": 0.0,   "p5": 7.3,   "expect": { "level": "surge",  "stage": "early" } },
+    { "ticker": "NET",  "mentions": 16,  "mentions_24h_ago": 2,    "p1": 8.1,   "p5": 14.9,  "expect": { "level": "surge",  "stage": "active" } },
+    { "ticker": "MSTR", "mentions": 103, "mentions_24h_ago": 24,   "p1": -16.0, "p5": 8.3,   "expect": { "level": "surge",  "stage": "down" } },
+    { "ticker": "UPRO", "mentions": 10,  "mentions_24h_ago": 1,    "p1": -2.1,  "p5": 8.3,   "etf": true, "expect": { "level": "surge", "stage": null } },
+    { "ticker": "LAES", "mentions": 76,  "mentions_24h_ago": 19,   "p1": 35.5,  "p5": 209,   "expect": { "level": "surge",  "stage": "active" } },
+    { "ticker": "BYND", "mentions": 13,  "mentions_24h_ago": 3,    "p1": -3.1,  "p5": 67.0,  "expect": { "level": "surge",  "stage": "active" } },
+    { "ticker": "IBM",  "mentions": 10,  "mentions_24h_ago": 2,    "p1": 5.1,   "p5": 7.2,   "expect": { "level": "surge",  "stage": "active" } },
+    { "ticker": "IONQ", "mentions": 7,   "mentions_24h_ago": null, "p1": 7.0,   "p5": 28.5,  "expect": { "level": "watch",  "stage": "active" } },
+    { "ticker": "RGTI", "mentions": 7,   "mentions_24h_ago": 1,    "p1": 7.1,   "p5": 36.5,  "expect": { "level": "watch",  "stage": "active" } },
+    { "ticker": "INFQ", "mentions": 8,   "mentions_24h_ago": 1,    "p1": 4.5,   "p5": 44.8,  "expect": { "level": "watch",  "stage": "active" } },
+    { "ticker": "RR",   "mentions": 9,   "mentions_24h_ago": 1,    "p1": -1.2,  "p5": 27.5,  "expect": { "level": "watch",  "stage": "active" } },
+    { "ticker": "LOOP", "mentions": 8,   "mentions_24h_ago": 1,    "p1": 55.1,  "p5": 37.5,  "expect": { "level": "watch",  "stage": "active" } },
+    { "ticker": "TIL",  "mentions": 8,   "mentions_24h_ago": 1,    "p1": 0.4,   "p5": 3.6,   "expect": { "level": "watch",  "stage": "early", "flag": "word_ticker" } },
+    { "ticker": "QBTS", "mentions": 5,   "mentions_24h_ago": 1,    "p1": 7.4,   "p5": 39.2,  "expect": { "level": null, "stage": "unrelated" } },
+    { "ticker": "QUBT", "mentions": 1,   "mentions_24h_ago": null, "p1": 4.9,   "p5": 27.0,  "expect": { "level": null, "stage": "unrelated" } },
+    { "ticker": "ARQQ", "mentions": 1,   "mentions_24h_ago": 1,    "p1": 42.9,  "p5": 88.2,  "expect": { "level": null, "stage": "unrelated" } },
+    { "ticker": "AIXI", "mentions": 3,   "mentions_24h_ago": 1,    "p1": -17.1, "p5": 49.0,  "expect": { "level": null, "stage": "unrelated" } },
+    { "ticker": "VGAS", "mentions": 2,   "mentions_24h_ago": 5,    "p1": -12.3, "p5": 212,   "expect": { "level": null, "stage": "unrelated" } },
+    { "ticker": "NVDA", "mentions": 558, "mentions_24h_ago": 404,  "p1": -2.6,  "p5": -2.4,  "expect": { "level": null, "stage": null } }
+  ]
+}

@@ -6,13 +6,16 @@
  */
 import type { Point } from "./indicators";
 import { RANGE_SPEC } from "./indicators";
+import { TtlCache } from "./cache";
 
 const APEWISDOM_URL = (filter: string, page: number) =>
   `https://apewisdom.io/api/v1.0/filter/${filter}/page/${page}`;
 const YAHOO_URL = (ticker: string) =>
   `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}`;
 const YAHOO_QUOTE_URL = (ticker: string) =>
-  `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(ticker)}`;
+  // overnightPrice=true: 23/5 거래(2026-12-06~) 야간 세션을 받는다. 붙이지 않으면 야간 시각이
+  // marketState=PREPRE 로 오고 overnightMarketPrice 가 빠진다 (실측 2026-12-07 ET 00:30).
+  `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(ticker)}&overnightPrice=true`;
 const NEWS_SEARCH_URL = (q: string) =>
   `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=0&newsCount=25`;
 const SYMBOL_SEARCH_URL = (q: string) =>
@@ -82,19 +85,62 @@ function apeWisdomCryptoTicker(raw: string): string {
   return raw.replace(/\.X$/i, "-USD");
 }
 
-export async function fetchMentions(filter: string, market: "stocks" | "crypto" = "stocks"): Promise<MentionItem[]> {
+interface MentionsResult {
+  items: MentionItem[];
+  missingPages: number;   // 실패한 페이지 수 — 0 이 아니면 짧게만 캐시한다
+}
+
+/**
+ * ApeWisdom 전 페이지 수집. 1페이지(총 페이지 수를 알려 주는 곳)는 실패하면 던지고,
+ * 나머지는 **받은 만큼만** 쓴다 (B-3). 예전에는 Promise.all 이라 30페이지 중 하나만
+ * 실패해도 목록 전체가 날아갔다.
+ */
+async function fetchMentionsUncached(filter: string, market: "stocks" | "crypto"): Promise<MentionsResult> {
   const first = await getJson(APEWISDOM_URL(filter, 1));
   let results: MentionItem[] = first.results ?? [];
   const pages = Math.min(Number(first.pages) || 1, 30);
-  const rest = await Promise.all(
+  const rest = await Promise.allSettled(
     Array.from({ length: pages - 1 }, (_, i) => getJson(APEWISDOM_URL(filter, i + 2))),
   );
-  for (const r of rest) results = results.concat(r.results ?? []);
+  let missingPages = 0;
+  for (const r of rest) {
+    if (r.status === "fulfilled") results = results.concat(r.value.results ?? []);
+    else missingPages++;
+  }
+  if (missingPages) {
+    console.warn(`[mentions] ${filter}: ${pages}페이지 중 ${missingPages}페이지 실패 — 받은 만큼만 사용`);
+  }
   if (market === "crypto") {
     for (const r of results) r.ticker = apeWisdomCryptoTicker(r.ticker);
   }
   results.sort((a, b) => b.mentions - a.mentions);
-  return results;
+  return { items: results, missingPages };
+}
+
+/**
+ * fetchMentions 공유 캐시 (B-3). data·hype·spike·history·signals 가 각자 부르던 것을
+ * 60초 동안 한 번으로 합친다. 일부 페이지가 빠진 결과는 10초만 캐시해 곧 다시 시도한다.
+ */
+export const MENTIONS_TTL_MS = 60_000;
+const MENTIONS_PARTIAL_TTL_MS = 10_000;
+let mentionsCache = new TtlCache<MentionsResult>(MENTIONS_TTL_MS, 60_000, 20);
+
+/** 테스트 전용 — 캐시 초기화. */
+export function _resetMentionsCache(): void {
+  mentionsCache = new TtlCache<MentionsResult>(MENTIONS_TTL_MS, 60_000, 20);
+}
+
+/**
+ * 언급 목록 (mentions 내림차순). **호출자마다 얕은 복사본을 준다** — 호출자들이
+ * 항목에 quote·themes 를 붙이므로, 공유 객체를 그대로 주면 서로의 변형이 섞인다.
+ */
+export async function fetchMentions(filter: string, market: "stocks" | "crypto" = "stocks"): Promise<MentionItem[]> {
+  const r = await mentionsCache.getOrCompute(
+    `${market}|${filter}`,
+    () => fetchMentionsUncached(filter, market),
+    { ttlFor: v => (v.missingPages ? MENTIONS_PARTIAL_TTL_MS : MENTIONS_TTL_MS) },
+  );
+  return r.items.map(it => ({ ...it }));
 }
 
 export interface Quote {
@@ -155,13 +201,28 @@ export interface BidAsk {
   buy_ratio_pct: number | null;
 }
 
-function parseBidAsk(q: any): BidAsk {
+/**
+ * 호가 가격을 읽는다. **0 이하는 가격이 아니라 "값 없음"이다.**
+ *
+ * 야후는 호가가 없을 때 0 을 준다 — 유동성이 없어서가 아니다. 실측(2026-08-27)에서
+ * JPM·MCD·SGOV 처럼 거래량이 수십만~천만 주인 종목도 정규장에 bid 나 ask 가 0 이었다.
+ * $0 매수호가는 존재할 수 없으므로 그대로 저장하면 백테스트 체결 모델이 **공짜로
+ * 샀다**고 계산하고 스프레드가 음수가 된다. 없는 값은 없다고 적는다.
+ *
+ * 잔량은 이 함수를 거치지 않는다. 잔량 0 은 "매수 잔량 없음"이라는 실재하는 상태이고,
+ * 매수 비중은 그 자체로 별개 신호이기 때문이다.
+ */
+function priceOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+export function parseBidAsk(q: any): BidAsk {
   const bidSize: number | null = q.bidSize ?? null;
   const askSize: number | null = q.askSize ?? null;
   const total = (bidSize ?? 0) + (askSize ?? 0);
   return {
-    bid: q.bid ?? null,
-    ask: q.ask ?? null,
+    bid: priceOrNull(q.bid),
+    ask: priceOrNull(q.ask),
     bid_size: bidSize,
     ask_size: askSize,
     buy_ratio_pct: total > 0 ? round4((bidSize! / total) * 100) : null,
@@ -243,7 +304,8 @@ export async function attachBidAskBatch(items: MentionItem[], chunkSize = 40, co
 // ── 테마 태그 (#85, #87, #89) ──
 // GICS 섹터(#81)는 "AI"처럼 여러 산업에 걸친 테마를 표현할 수 없어, 큐레이션된
 // 티커→테마 매핑으로 대체한다. 네트워크 호출이 없어 즉시 태깅되며, 한 티커가
-// 여러 테마에 속할 수 있다. 신규/편입 종목은 목록을 사람이 직접 갱신해야 한다.
+// 여러 테마에 속할 수 있다(예: LOT=로터스 테크놀로지는 중국 전기차라 두 테마). 신규/편입 종목은
+// 목록을 사람이 직접 갱신해야 한다.
 const THEME_TICKERS: Record<string, string[]> = {
   "반도체": ["NVDA","AMD","INTC","TSM","AVGO","QCOM","MU","TXN","ARM","ASML","AMAT","LRCX","KLAC","MRVL","ON","NXPI","STM","SMCI","WOLF",
     "AAOI","AMKR","MRAM","SNDK","SNPS","TER","SOXL","SOXS","SOXX","SMH"],
@@ -273,9 +335,27 @@ const THEME_TICKERS: Record<string, string[]> = {
   "채권/현금성 ETF": ["BND","SGOV","IG"],
   "국가 ETF": ["KORU","EWY","YINN"],
 };
+// 크립토 테마 (#102) — 티커는 attachThemes에서 "-USD" 형식으로 들어오므로 키에 접미사를 붙인다.
+const CRYPTO_THEME_TICKERS: Record<string, string[]> = {
+  "레이어1": ["BTC","ETH","SOL","ADA","DOT","ATOM","NEAR","AVAX","ALGO","XLM","TRX","NEO","HBAR","ONE","APT","SUI","XMR","BNB"],
+  "밈코인": ["DOGE","SHIB","BONK","TRUMP","PEPE","FLOKI","WIF","MEME"],
+  "디파이": ["AAVE","UNI","LINK","MKR","COMP","LRC","BAL","CRV","SUSHI"],
+  "스테이블코인": ["USDT","USDC","DAI","PAX","TUSD","FDUSD"],
+  // 가격이 달러에 고정되지 않으므로 스테이블코인이 아니다(감사 C-4): WBTC=BTC 래핑, PAXG=금 1온스 연동
+  "래핑·실물연동 토큰": ["WBTC","PAXG"],
+  "AI코인": ["FET","AGIX","RNDR","TAO","OCEAN","GRT"],
+};
 const TICKER_THEMES = new Map<string, string[]>();
 for (const [theme, tickers] of Object.entries(THEME_TICKERS)) {
   for (const ticker of tickers) {
+    const arr = TICKER_THEMES.get(ticker);
+    if (arr) arr.push(theme);
+    else TICKER_THEMES.set(ticker, [theme]);
+  }
+}
+for (const [theme, tickers] of Object.entries(CRYPTO_THEME_TICKERS)) {
+  for (const base of tickers) {
+    const ticker = `${base}-USD`;
     const arr = TICKER_THEMES.get(ticker);
     if (arr) arr.push(theme);
     else TICKER_THEMES.set(ticker, [theme]);
@@ -293,11 +373,25 @@ export function attachThemes(items: MentionItem[]): void {
 
 export interface SpikeQuote {
   price: number | null;        // regularMarketPrice
-  ext_price: number | null;    // 세션에 따른 pre/postMarket 가격
+  ext_price: number | null;    // 세션에 따른 pre/post/overnightMarket 가격
   volume: number | null;       // regularMarketVolume (당일 누적)
   avg_vol_10d: number | null;  // averageDailyVolume10Day
   market_state: string | null;
   name: string | null;
+  // 일간 등락률 (#112). 급등 판정의 15분 구간 변화율과는 다른 값이고,
+  // 이력·백테스트에는 일간이 필요하다. 같은 응답에 있어 추가 요청은 0.
+  day_change_pct: number | null;
+  // 호가 (#112). 페이퍼 트레이딩·백테스트의 체결 모델에 필요하다 — 현재가로 사고
+  // 팔았다고 가정하면 실재하지 않는 스프레드가 수익으로 잡힌다. 페니주는 그 폭이 크다.
+  // 호가는 소급해서 구할 수 없으므로 지금부터 같이 쌓아야 한다. 역시 같은 응답에 있다.
+  bid: number | null;
+  ask: number | null;
+  bid_size: number | null;
+  ask_size: number | null;
+  // 종목 유형 (EQUITY·ETF 등). 언급 급증 신호(#128)의 ETF 꼬리표(D7)에 쓴다.
+  quote_type: string | null;
+  // 마지막 정규장 체결 시각(epoch sec). 야간 세션의 p1 기준(같은 날 저녁인지 자정 넘었는지)에 쓴다.
+  regular_time: number | null;
 }
 
 /** v7 quote 응답 1건 → 급등 감지에 필요한 필드만. 세션에 따라 유효한 장외가 선택. */
@@ -305,6 +399,9 @@ export function parseSpikeQuote(q: any): SpikeQuote {
   const state: string | null = q.marketState ?? null;
   let ext: number | null = null;
   if (state === "PRE" && q.preMarketPrice != null) ext = q.preMarketPrice;
+  // 야간 가격은 야후 기준 Blue Ocean ATS(BOATS) 체결가다. 없을 때 지난 애프터 가격으로
+  // 대신하면 세션이 다른 두 가격이 섞이므로 비워 둔다.
+  else if (state === "OVERNIGHT") ext = q.overnightMarketPrice ?? null;
   else if (["POST", "POSTPOST", "CLOSED"].includes(state ?? "") && q.postMarketPrice != null) {
     ext = q.postMarketPrice;
   }
@@ -315,6 +412,14 @@ export function parseSpikeQuote(q: any): SpikeQuote {
     avg_vol_10d: q.averageDailyVolume10Day ?? null,
     market_state: state,
     name: q.shortName ?? q.longName ?? null,
+    day_change_pct: q.regularMarketChangePercent ?? null,
+    // 0 이하는 가격이 아니라 "값 없음"이다 — priceOrNull 주석 참고.
+    bid: priceOrNull(q.bid),
+    ask: priceOrNull(q.ask),
+    bid_size: q.bidSize ?? null,
+    ask_size: q.askSize ?? null,
+    quote_type: q.quoteType ?? null,
+    regular_time: q.regularMarketTime ?? null,
   };
 }
 
@@ -354,6 +459,62 @@ export async function fetchSpikeQuotes(
       }
     } catch {
       // 청크 실패 — 해당 청크 티커는 이번 주기 스냅샷 없음
+    }
+  }
+  return out;
+}
+
+// ── 레딧 밖 급등 (#128 P5) — Yahoo 예정 스크리너 · 일봉 종가 배치 ──
+
+const SCREENER_URL = (scrId: string, count: number) =>
+  `https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?scrIds=${encodeURIComponent(scrId)}&count=${count}`;
+
+/** 스크리너 응답 → 심볼별 SpikeQuote. quotes[] 는 v7 quote 와 같은 형식이라 파서를 그대로 쓴다. */
+export function parseScreener(raw: any): Map<string, SpikeQuote> {
+  const out = new Map<string, SpikeQuote>();
+  for (const q of raw?.finance?.result?.[0]?.quotes ?? []) {
+    if (q?.symbol) out.set(q.symbol, parseSpikeQuote(q));
+  }
+  return out;
+}
+
+/**
+ * Yahoo 예정 스크리너(day_gainers·small_cap_gainers 등). crumb 없이 응답한다(2026-12-03 실측).
+ * 레딧 무관 축의 모집단이다(D10) — 언급 상위만 보면 가격만 오른 종목을 놓친다(A-6 #3).
+ */
+export async function fetchScreener(scrId: string, count = 50): Promise<Map<string, SpikeQuote>> {
+  return parseScreener(await getJson(SCREENER_URL(scrId, count)));
+}
+
+/** spark 응답 → 심볼별 일봉 (t, c). 종가 null(진행 중인 오늘 봉 등)도 그대로 둔다. */
+export function parseSparkCloses(raw: any): Map<string, Array<{ t: number; c: number | null }>> {
+  const out = new Map<string, Array<{ t: number; c: number | null }>>();
+  for (const r of raw?.spark?.result ?? []) {
+    const resp = r?.response?.[0];
+    const ts: number[] | undefined = resp?.timestamp;
+    const closes: Array<number | null> | undefined = resp?.indicators?.quote?.[0]?.close;
+    if (!r?.symbol || !ts || !closes) continue;
+    out.set(r.symbol, ts.map((t, i) => ({ t, c: closes[i] ?? null })));
+  }
+  return out;
+}
+
+/**
+ * 여러 종목의 최근 1개월 일봉 종가를 spark 배치로 (20심볼/요청). 5거래일 변화(p5)용.
+ * 종목마다 v8 chart 를 부르면 수백 요청이 되므로 레딧 밖 급등 모집단에는 이것을 쓴다.
+ * 청크 실패는 그 청크만 비운다.
+ */
+export async function fetchDailyClosesBatch(
+  tickers: string[], chunkSize = 20,
+): Promise<Map<string, Array<{ t: number; c: number | null }>>> {
+  const out = new Map<string, Array<{ t: number; c: number | null }>>();
+  for (let i = 0; i < tickers.length; i += chunkSize) {
+    const chunk = tickers.slice(i, i + chunkSize);
+    try {
+      const url = `https://query1.finance.yahoo.com/v7/finance/spark?symbols=${encodeURIComponent(chunk.join(","))}&range=1mo&interval=1d`;
+      for (const [k, v] of parseSparkCloses(await getJson(url))) out.set(k, v);
+    } catch {
+      // 청크 실패 — 해당 종목 p5 없음
     }
   }
   return out;
@@ -645,8 +806,19 @@ export async function searchSymbols(query: string): Promise<SymbolItem[]> {
 // ── SEC EDGAR (공시·재무제표·현금흐름) ──
 // 공식 무료 US-gov API. 식별 가능한 User-Agent 가이드라인 준수 (정책상 필수).
 // EDGAR 장애는 다른 패널에 영향을 주지 않는다 — services.getFundamentals 에서 격리.
-const SEC_UA = "raddit research admin@example.com";
-const secGet = (url: string) => getJson(url, { headers: { "User-Agent": SEC_UA } });
+// SEC 는 실제 연락처(메일)가 든 User-Agent 를 요구한다 — 메일 없는 UA 는 403 이다(12-07 실측).
+// 연락처는 서버 env SEC_USER_AGENT 로 넣는다(예: "raddit you@yourdomain.com"). 저장소에 개인 메일을
+// 두지 않기 위해서다. 비어 있으면 예전 자리표시자로 동작하되 한 번 경고한다(감사 C-3).
+const SEC_UA_FALLBACK = "raddit research admin@example.com";
+const SEC_UA = process.env.SEC_USER_AGENT?.trim() || SEC_UA_FALLBACK;
+let secUaWarned = false;
+const secGet = (url: string) => {
+  if (SEC_UA === SEC_UA_FALLBACK && !secUaWarned) {
+    secUaWarned = true;
+    console.warn("[sec] SEC_USER_AGENT 가 없어 자리표시자 연락처로 요청합니다. 서버 env 에 실제 연락처를 넣으세요.");
+  }
+  return getJson(url, { headers: { "User-Agent": SEC_UA } });
+};
 
 const TICKERS_URL = "https://www.sec.gov/files/company_tickers.json";
 const submissionsUrl = (cik10: string) => `https://data.sec.gov/submissions/CIK${cik10}.json`;
@@ -681,6 +853,8 @@ export interface SecFiling {
   form: string; date: string; docDesc: string | null; url: string;
 }
 export interface SecFinancials {
+  // 이름은 응답 호환을 위해 그대로 두지만 **TTM 이 아니다**(감사 B-4). 직전 회계연도(FY) 값이
+  // 우선이고, 연간 값이 없으면 최근 보고 기간 값이다. 실제 기간은 periods 에 있다.
   revenues_ttm: number | null;
   net_income_ttm: number | null;
   total_assets: number | null;
@@ -688,6 +862,8 @@ export interface SecFinancials {
   cash: number | null;            // 현금 + 단기투자
   operating_cf_ttm: number | null;
   as_of: string | null;           // 가장 최근 fact 기준일 (YYYY-MM-DD)
+  /** 기간 라벨 — "연간 · 2025-12 결산" 또는 "3개월 · ~2026-09". 값이 없으면 null. */
+  periods: { revenues: string | null; net_income: string | null; operating_cf: string | null };
 }
 export interface Fundamentals {
   cik: string | null;
@@ -702,9 +878,11 @@ const isRelevantForm = (form: string) =>
 
 /** us-gaap fact 에서 최근값 추출. preferAnnual=true 면 FY(연간) 우선(TTM 근사),
  *  FY 가 없으면 최근 end 기준. 값/단위가 없으면 null. */
+interface FactPick { end: string; val: number; start: string | null; annual: boolean }
+
 function latestFact(
   cf: any, tag: string, unit: string, preferAnnual = false,
-): { end: string; val: number } | null {
+): FactPick | null {
   const arr = cf?.facts?.["us-gaap"]?.[tag]?.units?.[unit];
   if (!Array.isArray(arr) || arr.length === 0) return null;
   const num = arr.filter((f: any) => typeof f?.val === "number");
@@ -713,23 +891,69 @@ function latestFact(
     a.end < b.end ? 1 : a.end > b.end ? -1 : (b.start ?? "").localeCompare(a.start ?? "");
   if (preferAnnual) {
     const fy = num.filter((f: any) => f.fp === "FY").sort(byEndDesc);
-    if (fy.length) return { end: fy[0].end, val: fy[0].val };
+    if (fy.length) return { end: fy[0].end, val: fy[0].val, start: fy[0].start ?? null, annual: true };
   }
   const top = num.slice().sort(byEndDesc)[0];
-  return { end: top.end, val: top.val };
+  return { end: top.end, val: top.val, start: top.start ?? null, annual: top.fp === "FY" };
+}
+
+/** 사실 하나의 기간 라벨. 연간이면 결산월, 아니면 start~end 개월 수. */
+function periodLabel(f: FactPick | null): string | null {
+  if (!f) return null;
+  const ym = f.end.slice(0, 7);
+  if (f.annual) return `연간 · ${ym} 결산`;
+  if (f.start) {
+    const [sy, sm] = f.start.split("-").map(Number);
+    const [ey, em, ed] = f.end.split("-").map(Number);
+    const months = (ey - sy) * 12 + (em - sm) + (ed >= 15 ? 1 : 0);
+    if (months > 0) return `${months}개월 · ~${ym}`;
+  }
+  return `~${ym}`;
 }
 
 /** 여러 후보 태그 중 가장 최근 end 의 fact 선택 — 'Revenues' 가 과거에만
  *  보고된 발행사(Apple 등)에서 fallback 태그의 최신값이 이기게 한다. */
 function latestAmong(
   cf: any, tags: string[], unit: string, preferAnnual = false,
-): { end: string; val: number } | null {
-  let best: { end: string; val: number } | null = null;
+): FactPick | null {
+  let best: FactPick | null = null;
   for (const tag of tags) {
     const f = latestFact(cf, tag, unit, preferAnnual);
     if (f && (!best || f.end > best.end)) best = f;
   }
   return best;
+}
+
+/** companyfacts(XBRL) → 재무 하이라이트. 사실이 하나도 없으면 null. 순수 함수 — 테스트용으로 분리. */
+export function financialsFromFacts(cf: any): SecFinancials | null {
+  // 매출/순이익: 동일 의미의 여러 us-gaap 태그 중 가장 최근 end 채택.
+  //   'Revenues' 는 Apple 등에서 과거에만 보고 — fallback 태그의 최신값이 우선.
+  const rev = latestAmong(cf,
+    ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"], "USD", true);
+  const ni = latestAmong(cf,
+    ["NetIncomeLoss", "ProfitLoss"], "USD", true);
+  const assets = latestFact(cf, "Assets", "USD", false);
+  const eps = latestFact(cf, "EarningsPerShareBasic", "USD/shares", true);
+  const cashF = latestFact(cf, "CashAndCashEquivalentsAtCarryingValue", "USD", false);
+  const stiF = latestFact(cf, "ShortTermInvestments", "USD", false);
+  const ocf = latestFact(cf, "NetCashProvidedByUsedInOperatingActivities", "USD", true);
+
+  if (rev || ni || assets || eps || cashF || ocf) {
+    const cashVal = (cashF?.val ?? 0) + (stiF?.val ?? 0);
+    const ends = [rev, ni, assets, eps, cashF, stiF, ocf]
+      .map(f => f?.end ?? "").filter(Boolean).sort();
+    return {
+      revenues_ttm: rev?.val ?? null,
+      net_income_ttm: ni?.val ?? null,
+      total_assets: assets?.val ?? null,
+      eps: eps?.val ?? null,
+      cash: (cashF?.val != null || stiF?.val != null) ? cashVal : null,
+      operating_cf_ttm: ocf?.val ?? null,
+      as_of: ends.length ? ends[ends.length - 1] : null,
+      periods: { revenues: periodLabel(rev), net_income: periodLabel(ni), operating_cf: periodLabel(ocf) },
+    };
+  }
+  return null;
 }
 
 /**
@@ -774,33 +998,7 @@ export async function fetchFundamentals(ticker: string): Promise<Fundamentals | 
   // 2) 재무 — companyfacts XBRL 최근값 (us-gaap)
   let financials: SecFinancials | null = null;
   try {
-    const cf = await secGet(companyFactsUrl(cik));
-    // 매출/순이익: 동일 의미의 여러 us-gaap 태그 중 가장 최근 end 채택.
-    //   'Revenues' 는 Apple 등에서 과거에만 보고 — fallback 태그의 최신값이 우선.
-    const rev = latestAmong(cf,
-      ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"], "USD", true);
-    const ni = latestAmong(cf,
-      ["NetIncomeLoss", "ProfitLoss"], "USD", true);
-    const assets = latestFact(cf, "Assets", "USD", false);
-    const eps = latestFact(cf, "EarningsPerShareBasic", "USD/shares", true);
-    const cashF = latestFact(cf, "CashAndCashEquivalentsAtCarryingValue", "USD", false);
-    const stiF = latestFact(cf, "ShortTermInvestments", "USD", false);
-    const ocf = latestFact(cf, "NetCashProvidedByUsedInOperatingActivities", "USD", true);
-
-    if (rev || ni || assets || eps || cashF || ocf) {
-      const cashVal = (cashF?.val ?? 0) + (stiF?.val ?? 0);
-      const ends = [rev, ni, assets, eps, cashF, stiF, ocf]
-        .map(f => f?.end ?? "").filter(Boolean).sort();
-      financials = {
-        revenues_ttm: rev?.val ?? null,
-        net_income_ttm: ni?.val ?? null,
-        total_assets: assets?.val ?? null,
-        eps: eps?.val ?? null,
-        cash: (cashF?.val != null || stiF?.val != null) ? cashVal : null,
-        operating_cf_ttm: ocf?.val ?? null,
-        as_of: ends.length ? ends[ends.length - 1] : null,
-      };
-    }
+    financials = financialsFromFacts(await secGet(companyFactsUrl(cik)));
   } catch {
     // companyfacts 실패 — 재무 null
   }
