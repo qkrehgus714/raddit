@@ -307,23 +307,85 @@
   .news-badge { display: inline-block; padding: 2px 8px; border-radius: 999px;
     font-size: .78rem; color: var(--ink-2); border: 1px solid var(--line); }
   .news-badge.lead { color: var(--up); background: var(--up-soft); border-color: transparent; font-weight: 600; }
-  /* 📡 신호 탭 (#128) */
+  /* 신호 탭 (#128 → #174 언급 지도) */
   .sig-note { font-size: .8rem; color: var(--ink-2); margin: 10px 0 8px; padding: 0 12px; }
-  .sig-seg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; padding: 0 12px; }
-  .sig-seg button { background: var(--card); color: var(--ink-2); border: 1px solid var(--line); border-radius: 999px;
-    padding: 4px 11px; font-size: .8rem; cursor: pointer; }
-  .sig-seg button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .sig-seg .cnt { opacity: .75; margin-left: 2px; }
-  .sig-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 6px; }
-  .sig-at { margin-left: auto; }
   .stage { display: inline-block; white-space: nowrap; font-size: .8rem; font-weight: 600; }
   .sig-flag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; font-size: .7rem;
     color: var(--ink-2); border: 1px solid var(--line); vertical-align: 1px; }
-  .sig-temp { color: var(--ink-3); font-style: italic; }
   .sig-flag.sig-night { margin-left: 0; }
   .sig-session.night { font-weight: 600; }
-  tr.sig-watch { opacity: .6; }
-  tr.sig-group td { color: var(--ink-2); font-size: .8rem; cursor: pointer; background: var(--bg); }
+  .sig-unrel { margin: 14px 12px 8px; }
+  .sig-unrel-btn { background: var(--card); color: var(--ink-2); border: 1px solid var(--line); border-radius: 999px;
+    padding: 4px 12px; font-size: .8rem; cursor: pointer; margin-bottom: 8px; }
+  .sig-unrel-btn .cnt { opacity: .75; margin-left: 2px; }
+  .sig-unrel-btn:focus-visible, .smap button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* 언급 지도 — 언급 값은 강조색(--accent). 빨강·파랑은 가격 등락 전용이라 쓰지 않는다. */
+  .smap { padding: 0 12px; --accent-dim: color-mix(in srgb, var(--accent) 55%, transparent); }
+  .smap-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .smap-head h2 { margin: 0; font-size: 1.05rem; }
+  .smap-at { color: var(--ink-3); font-size: .8rem; font-variant-numeric: tabular-nums; }
+  .smap-sub { color: var(--ink-2); font-size: .8rem; margin: 2px 0 10px; }
+  .smap-split { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+  .smap-left { min-width: 0; }
+  .smap-svg { display: block; width: 100%; height: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  .smap-svg .grid { stroke: var(--line); }
+  .smap-svg .axis { fill: var(--ink-3); font-size: 11px; }
+  .smap-svg .diag { stroke: var(--ink-3); fill: none; stroke-opacity: .6; }
+  .smap-svg .diag.k { stroke: var(--accent-dim); stroke-dasharray: 5 4; stroke-opacity: 1; }
+  .smap-svg .zone { fill: var(--accent); opacity: .07; }
+  .smap-svg .dl { fill: var(--ink-3); font-size: 11px; } .smap-svg .dl.k { fill: var(--accent); }
+  .smap-svg .pt-g { cursor: pointer; }
+  .smap-svg .hit { fill: transparent; }
+  .smap-svg .pt { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+  .smap-svg .pt.q { fill: var(--bg); stroke: var(--ink-3); stroke-width: 1.2; }
+  .smap-svg .pt.q.w { stroke: var(--accent-dim); }
+  .smap-svg .pt.sel { stroke: var(--ink); stroke-width: 2.5; }
+  .smap-svg .lab { fill: var(--ink); font-size: 12px; font-weight: 600; pointer-events: none; }
+  .smap-svg .lab.q { fill: var(--ink-3); font-weight: 400; font-size: 11px; }
+  .smap-svg .newtag { fill: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .05em; pointer-events: none; }
+  .smap-empty { display: grid; place-items: center; color: var(--ink-3); font-size: .9rem; background: var(--card);
+    border: 1px solid var(--line); border-radius: 8px; min-height: 240px; }
+  .smap-skel { display: block; width: 60%; height: 60%; border-radius: 8px; background: var(--line); opacity: .5; }
+  @media (prefers-reduced-motion: no-preference) {
+    .smap-det { transition: transform .22s ease-out, visibility .22s; }
+    .smap-skel { animation: smap-pulse 1.2s ease-in-out infinite alternate; }
+    @keyframes smap-pulse { from { opacity: .25; } to { opacity: .6; } }
+  }
+  .smap-right { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .smap-right h3 { margin: 0 0 6px; font-size: .78rem; letter-spacing: .04em; color: var(--ink-2); font-weight: 600;
+    display: flex; justify-content: space-between; }
+  .smap-rows { list-style: none; margin: 0; padding: 0; }
+  .smap-rows button { width: 100%; display: grid; grid-template-columns: 58px 1fr 58px; gap: 8px; align-items: baseline;
+    padding: 7px 8px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+  .smap-rows button:hover { background: var(--accent-soft); }
+  .smap-rows button.sel { outline: 1px solid var(--accent); }
+  .smap-rows .t { font-weight: 700; }
+  .smap-rows .m { color: var(--ink-2); font-size: .78rem; font-variant-numeric: tabular-nums; }
+  .smap-rows .x { color: var(--accent); font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+  .smap-rows .lv, .smap-rows .st { font-size: .68rem; border: 1px solid var(--line); color: var(--ink-2); border-radius: 3px; padding: 0 4px; margin-left: 4px; white-space: nowrap; }
+  .smap-rows .lv { border-color: var(--accent-dim); color: var(--accent); }
+  .smap-none { color: var(--ink-3); font-size: .82rem; padding: 8px; }
+  .smap-det { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .smap-det .hd { display: flex; align-items: baseline; gap: 8px; }
+  .smap-det .hd b { font-size: 1.2rem; }
+  .smap-det .hd .nm { color: var(--ink-3); font-size: .78rem; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .smap-det .hd .x { color: var(--accent); font-size: 1.3rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .smap-det .close { display: none; }
+  .smap-det .cap { color: var(--ink-2); font-size: .76rem; }
+  .smap-det .spark { display: block; width: 100%; height: auto; margin: 6px 0 2px; }
+  .smap-det .ln-m { stroke: var(--accent); fill: none; stroke-width: 1.8; }
+  .smap-det .ln-b { stroke: var(--ink-3); fill: none; stroke-dasharray: 3 3; }
+  .smap-det .ln-k { stroke: var(--accent-dim); fill: none; stroke-dasharray: 1 3; }
+  .smap-det .px { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; font-size: .85rem; font-variant-numeric: tabular-nums; }
+  .smap-det .px .lbl { color: var(--ink-3); font-size: .76rem; }
+  .smap-det .px .dim { color: var(--ink-3); font-size: .78rem; }
+  .smap-det .pxl { display: block; width: 100%; height: 56px; margin: 6px 0 2px; }
+  .smap-det .pxl path { fill: none; stroke: var(--ink-2); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+  .smap-det .pxl-empty { color: var(--ink-3); font-size: .76rem; padding: 8px 0; }
+  .smap-det .open { margin-top: 10px; width: 100%; padding: 7px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--ink); font: inherit; font-size: .85rem; cursor: pointer; }
+  .smap-det .open:hover { border-color: var(--accent); }
+  .smap-warn { margin: 12px 0 0; font-size: .74rem; color: var(--ink-3); }
   .news-badge.has { color: var(--accent); background: var(--accent-soft); border-color: transparent; text-decoration: none; }
   .screener-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; padding: 12px 0; }
   .srt-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; cursor: pointer; transition: border-color .15s; }
@@ -347,9 +409,17 @@
     table.list-table .mbar-track, table.list-table .mdelta { display: none; }
     table.sig-table th:nth-child(n+6), table.sig-table td:nth-child(n+6),
     table.sig-table th:nth-child(4), table.sig-table td:nth-child(4) { display: none; }
-    table.sig-table tr.sig-group td { display: table-cell; }
     table.list-table th, table.list-table td, table.sig-table th, table.sig-table td { padding-left: 6px; padding-right: 6px; }
     table.list-table .name, table.sig-table .name { display: inline-block; max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+    /* 지도 → 목록 → 선택 상세는 하단 시트 */
+    .smap { padding: 0 8px; }
+    .smap-split { grid-template-columns: 1fr; gap: 12px; }
+    .smap-right { padding: 10px 10px 12px; }
+    .smap-det { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; margin: 0; max-height: 72vh; overflow-y: auto;
+      background: var(--card); border: 1px solid var(--line); border-radius: 14px 14px 0 0; padding: 14px 16px 18px;
+      box-shadow: 0 -8px 24px rgba(0,0,0,.18); transform: translateY(105%); visibility: hidden; }
+    .smap-det.open { transform: none; visibility: visible; }
+    .smap-det .close { display: block; margin-left: 4px; background: none; border: 0; color: var(--ink-2); font-size: 1.5rem; line-height: 1; cursor: pointer; padding: 0 4px; }
   }
 </style>
 </head>
