@@ -5,6 +5,7 @@ import { TtlCache } from "./cache";
 import { analyze, computeOverlays } from "./indicators";
 import type { Point, Analysis, OverlayRow } from "./indicators";
 import * as up from "./upstream";
+import { kstDateTime, kstTime } from "./tz";
 
 
 // 파이썬 버전과 동일한 TTL (밀리초). 두 번째 인자는 stale 허용 구간.
@@ -18,11 +19,8 @@ const fundamentalsCache = new TtlCache<FundamentalsPayload>(600_000, 600_000);
 // 소스 결정(#40/#56) 전까지 dormant. STOCKTWITS_ENABLED=1 시에만 호출·노출.
 const ST_ENABLED = process.env.STOCKTWITS_ENABLED === "1";
 
-// 파이썬 서버는 PC 로컬 시간(KST)을 썼다 — 클라우드에선 UTC라 명시적으로 서울 시간 포맷
-const kstDateTime = () =>
-  new Date().toLocaleString("sv-SE", { timeZone: "Asia/Seoul" }); // "YYYY-MM-DD HH:mm:ss"
-const kstTime = () =>
-  new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul", hour12: false });
+// 파이썬 서버는 PC 로컬 시간(KST)을 썼다 — 클라우드에선 UTC라 명시적으로 서울 시간 포맷.
+// 포맷터는 tz 에서 한 번만 만든다(#172).
 
 export interface DataPayload {
   generated_at: string;

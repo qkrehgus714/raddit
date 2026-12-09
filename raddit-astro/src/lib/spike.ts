@@ -89,12 +89,8 @@ export function marketSession(now: Date = new Date()): MarketSession {
   return "closed";
 }
 
-/** epoch sec → 미 동부 날짜(YYYY-MM-DD). 거래일 경계는 UTC 가 아니라 ET 자정이다. */
-export function etDay(epochSec: number): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
-  }).format(new Date(epochSec * 1000));
-}
+// 호출마다 포맷터를 만들지 않게 tz 로 옮겼다(#172). 기존 import 경로를 위해 다시 내보낸다.
+export { etDay } from "./tz";
 
 /** 뉴스 유무 — 실패는 unknown ("없음"으로 단정하지 않는다, 스펙 참조). 신호(#128)도 같이 쓴다. */
 export async function checkNews(
