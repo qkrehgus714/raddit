@@ -17,6 +17,8 @@
     --down: #2f6fdd; --down-soft: #e9f0fc;
     --bar: #c9971f; --chip-warn-bg: #f5efe2; --chip-warn-ink: #8a6d1f;
     --ma-slow: #7a5ccc;
+    /* 레딧 언급 겹침(#187) — 나트륨 황색. 차트 캔버스에 그대로 넘기므로 hex(알파 포함)로 둔다 */
+    --mention: #d99a00; --mention-b: #d99a00b3; --mention-k: #d99a0080;
     --session-tint: color-mix(in srgb, var(--ink-3, #64748b) 8%, transparent);
   }
   @media (prefers-color-scheme: dark) {
@@ -28,6 +30,7 @@
       --down: #5b8ee8; --down-soft: #1e2839;
       --bar: #c08718; --chip-warn-bg: #2e2716; --chip-warn-ink: #cfa54a;
       --ma-slow: #a58fe0;
+      --mention: #f2b632; --mention-b: #f2b632b3; --mention-k: #f2b63280;
     }
   }
 
@@ -235,6 +238,10 @@
   #chart-wrap.dim { opacity: 0.45; }
   @media (prefers-reduced-motion: no-preference) { #chart-wrap { transition: opacity 0.25s; } }
   .chart-canvas { width: 100%; height: 280px; }
+  /* lightweight-charts 는 내부를 <table> 로 그린다 — 목록용 전역 table 규칙(min-width 900px·td 패딩)이
+     새어 들어가면 900px 보다 좁은 화면에서 오른쪽 가격축이 잘린다 */
+  .chart-canvas table { min-width: 0; width: auto; font-size: inherit; }
+  .chart-canvas td { padding: 0; border: 0; }
   .chart-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ink-3); font-size: 0.85rem; pointer-events: none; }
   .tip {
     position: absolute; pointer-events: none; z-index: 2;
@@ -244,6 +251,13 @@
     display: flex; flex-direction: column;
   }
   .tip strong { color: var(--ink); font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+  .men-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: -4px 0 8px; font-size: 0.76rem; color: var(--ink-3); }
+  .men-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .men-legend .sw { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--mention); }
+  .men-legend .sw.b { border-top: 1px dashed var(--mention-b); }
+  .men-legend .sw.k { border-top: 1px dotted var(--mention-k); border-top-width: 2px; }
+  .men-note { flex-basis: 100%; }
+  .tip .tip-men { color: var(--ink); }
   .chart-meta, .dlg-status { font-size: 0.78rem; color: var(--ink-3); margin-top: 6px; }
   .dlg-sub {
     font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em;
