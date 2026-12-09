@@ -4,9 +4,15 @@
  * 가로 = 평소 언급, 세로 = 지금 언급(둘 다 로그). ×3 곡선 위 영역이 신호 구역이다.
  * 데이터는 /api/mention-history(시간별 72프레임). 가격은 신호 API 에서 받은 참고값만 보인다 —
  * 언급이 늘었다는 사실을 보여 줄 뿐 가격 방향을 예측하지 않는다.
+ *
+ * 움직임: 72시간 재생(재생·일시정지·속도·슬라이더), 프레임 사이 보간, 6시간 꼬리,
+ * ×3(강·급증) 진입 순간 파동과 목록 강조, 새로 들어온 종목 페이드인, 숫자 카운트업.
+ * 페이지가 열려 있으면 정시+5분마다 다시 받아 새 프레임이 하나 붙으면 한 칸 움직인다.
+ * prefers-reduced-motion 이면 보간·파동·꼬리 없이 시각 단위 정지 화면. 탭이 숨으면 rAF 를 멈춘다.
  */
-import { createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from "solid-js";
+import { batch, createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from "solid-js";
 import type { MentionHistory } from "../lib/mentionHistory";
+import { advance, crossings, interp, mergeUpdate, nextFetchDelay, type PlayerState, type Speed } from "../lib/mapPlayer";
 import {
   domainOf, endAnchored, labelCap, levelAt, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths,
   type Box, type ListItem,
@@ -31,6 +37,11 @@ export function kstLabel(ts: number): { day: string; hm: string } {
   };
 }
 const fmtB = (b: number) => (b < 0.05 ? "0" : b < 10 ? b.toFixed(1) : b.toFixed(0));
+const ease = (f: number) => f * f * (3 - 2 * f);
+const TRAIL = 6;          // 꼬리: 최근 6시간
+const RIPPLE_MS = 1100;
+const COUNT_MS = 600;
+const FLASH_MS = 1200;
 
 export default function SignalMap(props: {
   signals: () => MapSigInfo[];
@@ -43,11 +54,72 @@ export default function SignalMap(props: {
   const [sheet, setSheet] = createSignal(false);
   let wrap!: HTMLDivElement;
 
-  onMount(() => {
-    fetch("/api/mention-history", { signal: AbortSignal.timeout(30000) })
+  const rmq = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const [ps, setPs] = createSignal<PlayerState>({ pos: 0, playing: false, speed: 1, reduced: !!rmq?.matches, follow: true });
+  const [now, setNow] = createSignal(0);
+  const [ripples, setRipples] = createSignal<Array<{ id: number; tk: string; t0: number }>>([]);
+  const [flash, setFlash] = createSignal<Set<string>>(new Set());
+  let countT0 = -1e9, countFrom = -1;
+
+  // ── rAF 루프: 재생 중이거나 파동·카운트업이 남아 있을 때만 돈다
+  let raf = 0, lastT = 0;
+  const busy = (t: number) => ps().playing || ripples().length > 0 || t - countT0 < COUNT_MS;
+  const frame = (t: number) => {
+    raf = 0;
+    const dt = lastT ? Math.min(0.25, (t - lastT) / 1000) : 0;
+    lastT = t;
+    setNow(t);
+    const s = ps();
+    if (s.playing) setPs(advance(s, dt, n()));
+    if (ripples().some(r => t - r.t0 >= RIPPLE_MS)) setRipples(ripples().filter(r => t - r.t0 < RIPPLE_MS));
+    if (busy(t) && !document.hidden) raf = requestAnimationFrame(frame); else lastT = 0;
+  };
+  const kick = () => { if (!raf && typeof document !== "undefined" && !document.hidden) { lastT = 0; raf = requestAnimationFrame(frame); } };
+
+  // ── 정시 재조회: 새 프레임이 하나 붙으면 마지막을 보고 있던 경우 한 칸 이동
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = (ms: number, retry = 0) => { clearTimeout(timer); timer = setTimeout(() => load(retry), ms); };
+  const load = (retry = 0) => {
+    fetch("/api/mention-history", { signal: AbortSignal.timeout(30000), cache: "no-cache" })
       .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((d: MentionHistory) => setHist(d))
-      .catch(() => setErr("언급 이력을 불러오지 못했습니다"));
+      .then((d: MentionHistory) => {
+        const old = hist(), u = mergeUpdate(old, d), s = ps();
+        setErr("");
+        if (u.step === "none") {
+          // 수집이 늦었을 수 있다 — 10분 뒤 두 번까지 다시
+          return schedule(retry < 2 ? 10 * 60_000 : nextFetchDelay(Date.now()), retry < 2 ? retry + 1 : 0);
+        }
+        const nn = u.data.frames.length, last = nn - 1;
+        // 72개 창이 밀렸으면 같은 시각을 계속 보도록 한 칸 당긴다
+        const slid = old && u.step === "one" && old.frames.length === nn ? 1 : 0;
+        // 데이터와 위치를 한 번에 바꾼다 — 따로 바꾸면 중간에 엉뚱한 시각(0번)의 목록이 잠깐 계산된다
+        const animate = u.step === "one" && s.follow && !s.playing && !s.reduced && nn > 1;
+        batch(() => {
+          setHist(u.data);
+          if (animate) setPs({ ...s, pos: last - 1, playing: true, follow: false });
+          else if (s.follow || !old) setPs({ ...s, pos: last, playing: false, follow: true });
+          else setPs({ ...s, pos: Math.max(0, Math.min(last, s.pos - slid)) });
+        });
+        if (animate) kick();
+        schedule(nextFetchDelay(Date.now()));
+      })
+      .catch(() => {
+        if (!hist()) setErr("언급 이력을 불러오지 못했습니다");
+        schedule(retry < 2 ? 10 * 60_000 : nextFetchDelay(Date.now()), retry < 2 ? retry + 1 : 0);
+      });
+  };
+
+  onMount(() => {
+    load();
+    const onRm = (e: MediaQueryListEvent) => setPs(advance({ ...ps(), reduced: e.matches }, 0, n()));
+    rmq?.addEventListener("change", onRm);
+    const onVis = () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; lastT = 0; } else kick(); };
+    document.addEventListener("visibilitychange", onVis);
+    onCleanup(() => {
+      rmq?.removeEventListener("change", onRm);
+      document.removeEventListener("visibilitychange", onVis);
+      cancelAnimationFrame(raf); raf = 0; clearTimeout(timer);
+    });
     const ro = new ResizeObserver(() => setW(Math.round(wrap.clientWidth)));
     ro.observe(wrap);
     setW(Math.round(wrap.clientWidth));
@@ -57,7 +129,30 @@ export default function SignalMap(props: {
   });
 
   const n = () => hist()?.frames.length ?? 0;
-  const pos = () => n() - 1; // 정적 지도: 마지막 시각. 재생은 후속 PR
+  const last = () => Math.max(0, n() - 1);
+  /** 목록·라벨·상세가 쓰는 정수 시각 — 보간 중엔 가까운 쪽 */
+  const pos = createMemo(() => Math.min(last(), Math.max(0, Math.round(ps().pos))));
+  const i0 = () => Math.min(last(), Math.max(0, Math.floor(ps().pos)));
+  const frac = () => (ps().reduced ? 0 : ease(Math.max(0, ps().pos - i0())));
+
+  // 시각이 한 칸 전진하면 파동·목록 강조, 그 밖의 변화는 카운트업만
+  let prevPos = -1, prevHist: MentionHistory | null = null;
+  createEffect(() => {
+    const p = pos(), h = hist(); if (!h) return;
+    // 데이터가 바뀌면(정시 갱신) 인덱스가 밀렸을 수 있다 — 비교 기준만 새로 잡는다
+    if (h !== prevHist) { prevHist = h; prevPos = p; return; }
+    const from = prevPos; prevPos = p;
+    if (from < 0 || from === p || ps().reduced) return;
+    const t = performance.now();
+    countFrom = from; countT0 = t;
+    const crossed = crossings(h.lv, from, p);
+    if (crossed.length) {
+      setRipples([...ripples(), ...crossed.map((tk, k) => ({ id: t + k, tk, t0: t }))]);
+      setFlash(new Set(crossed));
+      setTimeout(() => setFlash(new Set<string>()), FLASH_MS);
+    }
+    kick();
+  });
   const info = createMemo(() => new Map(props.signals().map(s => [s.ticker, s])));
   const list = createMemo<ListItem[]>(() => (hist() && n() ? listAt(hist()!, pos()) : []));
 
@@ -91,7 +186,40 @@ export default function SignalMap(props: {
     return { xt, yt: ticks(s.lm0, s.lm1), zone, lines, blocked };
   });
 
-  // 점 + 라벨 (그 시각에 목록에 있던 종목만)
+  // 프레임별 화면 좌표 (종목 × 72) — 축이 바뀔 때만 다시 계산
+  const XY = createMemo(() => {
+    const s = scale(), h = hist(); if (!s || !h) return {} as Record<string, Array<[number, number] | null>>;
+    const out: Record<string, Array<[number, number] | null>> = {};
+    for (const tk of h.tickers) out[tk] = h.m[tk].map((m, j) => (m == null || h.b[tk][j] == null ? null : [s.x(h.b[tk][j]!), s.y(m)]));
+    return out;
+  });
+  /** 지금 그릴 위치(보간) — rAF 마다 바뀐다. */
+  const draw = createMemo(() => {
+    const h = hist(), xy = XY(), out = new Map<string, { p: [number, number]; op: number; r: number; sig: boolean; lv: string | null; trail: string }>();
+    if (!h || !n()) return out;
+    const i = i0(), j = Math.min(last(), i + 1), f = frac(), cur = pos(), reduced = ps().reduced;
+    for (const tk of h.tickers) {
+      const a = xy[tk][i], b = f > 0 ? xy[tk][j] : a;
+      const { p, opacity } = f > 0 ? interp(a, b, f) : { p: a, opacity: a ? 1 : 0 };
+      if (!p) continue;
+      const lv = levelAt(h, tk, cur), sig = lv === "strong" || lv === "surge";
+      const ma = h.m[tk][i], mb = h.m[tk][j], m = ma != null && mb != null ? ma + (mb - ma) * f : (ma ?? mb ?? 0);
+      let trail = "";
+      if (!reduced) {
+        let pen = false;
+        for (let k = Math.max(0, i - TRAIL + 1); k <= i; k++) {
+          const q = xy[tk][k];
+          if (!q) { pen = false; continue; }
+          trail += (pen ? "L" : "M") + q[0].toFixed(1) + "," + q[1].toFixed(1); pen = true;
+        }
+        if (pen && f > 0) trail += "L" + p[0].toFixed(1) + "," + p[1].toFixed(1);
+      }
+      out.set(tk, { p, op: opacity, r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, trail });
+    }
+    return out;
+  });
+
+  // 라벨 자리는 정수 시각에서 정하고(깜빡임 방지), 점이 움직이면 같은 간격으로 따라간다
   const pts = createMemo(() => {
     const s = scale(), h = hist(); if (!s || !h || !n()) return [];
     const i = pos();
@@ -103,7 +231,7 @@ export default function SignalMap(props: {
       return [{ tk, x: s.x(b), y: s.y(m), r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, isNew, ratio: ratioOf(m, b, h.K) }];
     });
   });
-  const labels = createMemo(() => {
+  const labelAt = createMemo(() => {
     // 좁은 화면은 신호·선택 종목만 이름을 단다(관찰까지 달면 점을 덮는다)
     const narrow = box().W < 500;
     const cand = pts().filter(p => p.sig || p.tk === sel() || (!narrow && p.lv === "watch"));
@@ -112,6 +240,38 @@ export default function SignalMap(props: {
       { max: labelCap(box().W), blocked: statics()?.blocked ?? [],
         dots: pts().filter(p => p.sig || p.lv === "watch").map(p => ({ id: p.tk, x: p.x, y: p.y, r: p.r })) });
   });
+  const ptAt = createMemo(() => new Map(pts().map(p => [p.tk, p])));
+  /** 라벨 위치 = 정수 시각 배치 + (보간 위치 − 정수 시각 위치) */
+  const labelPos = (tk: string) => {
+    const l = labelAt().get(tk), base = ptAt().get(tk), d = draw().get(tk);
+    if (!l || !base || !d) return null;
+    return { x: l.x + d.p[0] - base.x, y: l.y + d.p[1] - base.y, op: d.op };
+  };
+
+  /** 목록 숫자 카운트업: 직전 시각 값 → 지금 값 */
+  const counted = (tk: string, m: number, ratio: number) => {
+    const h = hist(), k = Math.min(1, (now() - countT0) / COUNT_MS);
+    if (!h || k >= 1 || countFrom < 0 || ps().reduced) return { m, ratio };
+    const m0 = h.m[tk]?.[countFrom], b0 = h.b[tk]?.[countFrom];
+    if (m0 == null || b0 == null) return { m, ratio };
+    const e = ease(k), r0 = ratioOf(m0, b0, h.K);
+    return { m: m0 + (m - m0) * e, ratio: r0 + (ratio - r0) * e };
+  };
+  const listTk = createMemo(() => list().map(x => x.ticker));
+  const listBy = createMemo(() => new Map(list().map(x => [x.ticker, x])));
+
+  // ── 컨트롤
+  const togglePlay = () => {
+    const s = ps(); if (s.reduced || n() < 2) return;
+    if (s.playing) return setPs({ ...s, playing: false });
+    setPs({ ...s, playing: true, pos: s.pos >= last() ? 0 : s.pos, follow: false });
+    kick();
+  };
+  const seek = (v: number) => {
+    const s = ps(), pos = s.reduced ? Math.round(v) : v;
+    setPs({ ...s, pos, playing: false, follow: pos >= last() });
+  };
+  const toLatest = () => setPs({ ...ps(), pos: last(), playing: false, follow: true });
 
   const pick = (tk: string): MapPick => {
     const h = hist()!, i = pos(), m = h.m[tk]?.[i] ?? null, b = h.b[tk]?.[i] ?? null;
@@ -139,14 +299,34 @@ export default function SignalMap(props: {
   const sparkFor = (tk: string) => (spark()?.tk === tk ? spark()!.c : null);
 
   const at = () => (n() ? kstLabel(hist()!.frames[pos()]) : null);
+  const latest = () => (n() ? kstLabel(hist()!.frames[last()]) : null);
   const tempBase = () => n() > 0 && hist()!.baseline[pos()]?.[0] === "24h";
 
   return (
     <div class="smap">
       <div class="smap-head">
         <h2>레딧 언급 지도</h2>
-        <span class="smap-at">{at() ? `${at()!.day} ${at()!.hm} KST 기준 · 1시간마다 갱신` : ""}</span>
+        <span class="smap-at">{latest() ? `최신 ${latest()!.day} ${latest()!.hm} KST · 1시간마다 갱신` : ""}</span>
       </div>
+      <Show when={n() > 1}>
+        <div class="smap-player">
+          <button type="button" class="pp" onClick={togglePlay} disabled={ps().reduced}
+            aria-label={ps().playing ? "일시정지" : "72시간 재생"} title={ps().reduced ? "움직임 줄이기 설정이라 자동 재생을 끕니다" : ""}>
+            <Show when={ps().playing} fallback={<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1 L12 7 L3 13 Z" fill="currentColor" /></svg>}>
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1" width="3.5" height="12" fill="currentColor" /><rect x="8.5" y="1" width="3.5" height="12" fill="currentColor" /></svg>
+            </Show>
+          </button>
+          <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} KST</small></div>
+          <select class="spd" aria-label="재생 속도" disabled={ps().reduced} value={String(ps().speed)}
+            onChange={(e) => setPs({ ...ps(), speed: Number(e.currentTarget.value) as Speed })}>
+            <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+          </select>
+          <input type="range" class="sl" min="0" max={last()} step={ps().reduced ? 1 : 0.01} value={ps().pos}
+            aria-label="지도 시각" aria-valuetext={at() ? `${at()!.day} ${at()!.hm}` : ""}
+            onInput={(e) => seek(Number(e.currentTarget.value))} />
+          <button type="button" class="live" classList={{ on: ps().follow }} onClick={toLatest} disabled={ps().follow}>최신</button>
+        </div>
+      </Show>
       <p class="smap-sub">가로 = 평소 언급, 세로 = 지금 언급(24시간, 둘 다 로그). ×3 곡선 위 색칠한 영역에 들어오면 신호입니다.
         {tempBase() ? " 이력이 7일 미만이라 평소 = 24시간 전 값입니다." : ""}</p>
       <div class="smap-split">
@@ -176,21 +356,40 @@ export default function SignalMap(props: {
                 <text class="axis" x={scale()!.X0 + 4} y={scale()!.Y1 + 10}>↑ 지금 언급(회)</text>
               </g>
               <g>
-                <For each={pts()}>{(p) => (
-                  <g class="pt-g" onClick={() => choose(p.tk)}>
-                    <circle class="hit" cx={p.x} cy={p.y} r={Math.max(p.r, 11)} />
-                    <circle classList={{ pt: true, q: !p.sig, w: p.lv === "watch", sel: p.tk === sel() }} cx={p.x} cy={p.y} r={p.r}>
-                      <title>{p.tk}</title>
-                    </circle>
-                  </g>
-                )}</For>
+                <For each={hist()!.tickers}>{(tk) => {
+                  const d = () => draw().get(tk);
+                  return <Show when={d()?.trail}>
+                    <path classList={{ trail: true, q: !d()!.sig }} d={d()!.trail} style={{ opacity: d()!.op }} />
+                  </Show>;
+                }}</For>
               </g>
               <g>
-                <For each={pts()}>{(p) => {
-                  const l = () => labels().get(p.tk);
+                <For each={ripples()}>{(r) => {
+                  const d = () => draw().get(r.tk), k = () => Math.min(1, Math.max(0, (now() - r.t0) / RIPPLE_MS));
+                  return <Show when={d()}>
+                    <circle class="ripple" cx={d()!.p[0]} cy={d()!.p[1]} r={6 + 34 * k()} style={{ opacity: 1 - k(), "stroke-width": 3 * (1 - k()) + 0.5 }} />
+                  </Show>;
+                }}</For>
+              </g>
+              <g>
+                <For each={hist()!.tickers}>{(tk) => {
+                  const d = () => draw().get(tk);
+                  return <Show when={d()}>
+                    <g class="pt-g" onClick={() => choose(tk)} style={{ opacity: d()!.op }}>
+                      <circle class="hit" cx={d()!.p[0]} cy={d()!.p[1]} r={Math.max(d()!.r, 11)} />
+                      <circle classList={{ pt: true, q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r}>
+                        <title>{tk}</title>
+                      </circle>
+                    </g>
+                  </Show>;
+                }}</For>
+              </g>
+              <g>
+                <For each={hist()!.tickers}>{(tk) => {
+                  const l = () => labelPos(tk), p = () => ptAt().get(tk);
                   return <Show when={l()}>
-                    <text classList={{ lab: true, q: !p.sig }} x={l()!.x} y={l()!.y}>{p.tk}</text>
-                    <Show when={p.isNew && p.sig}><text class="newtag" x={l()!.x} y={l()!.y - 12}>NEW</text></Show>
+                    <text classList={{ lab: true, q: !p()?.sig }} x={l()!.x} y={l()!.y} style={{ opacity: l()!.op }}>{tk}</text>
+                    <Show when={p()?.isNew && p()?.sig}><text class="newtag" x={l()!.x} y={l()!.y - 13} style={{ opacity: l()!.op }}>NEW</text></Show>
                   </Show>;
                 }}</For>
               </g>
@@ -199,20 +398,21 @@ export default function SignalMap(props: {
         </section>
 
         <aside class="smap-right">
-          <h3><span>지금 신호</span><span class="cnt">{hist() ? `${list().length}종목` : ""}</span></h3>
+          <h3><span>{ps().follow ? "지금 신호" : `${at()?.hm ?? ""} 신호`}</span><span class="cnt">{hist() ? `${list().length}종목` : ""}</span></h3>
           <ul class="smap-rows">
             <Show when={list().length} fallback={
               <li class="smap-none">{hist() && n() ? "이 시각엔 ×3 을 넘은 종목이 없습니다" : ""}</li>
             }>
-              <For each={list()}>{(it) => {
-                const inf = () => info().get(it.ticker);
+              <For each={listTk()}>{(tk) => {
+                const it = () => listBy().get(tk)!, inf = () => info().get(tk);
+                const c = () => counted(tk, it().m, it().ratio);
                 return (
-                  <li>
-                    <button type="button" classList={{ sel: sel() === it.ticker }} onClick={() => choose(it.ticker)}>
-                      <span class="t">{it.ticker}</span>
-                      <span class="m">{it.m}회 · 평소 {fmtB(it.b)}<span class="lv">{LV_KO[it.level]}</span>
-                        <Show when={inf()}><span class="st" title={STAGE_DESC[inf()!.stage]}>{STAGE_NAME[inf()!.stage]}</span></Show></span>
-                      <span class="x">×{it.ratio.toFixed(1)}</span>
+                  <li classList={{ flash: flash().has(tk) }}>
+                    <button type="button" classList={{ sel: sel() === tk }} onClick={() => choose(tk)}>
+                      <span class="t">{tk}</span>
+                      <span class="m">{Math.round(c().m)}회 · 평소 {fmtB(it().b)}<span class="lv">{LV_KO[it().level]}</span>
+                        <Show when={inf() && ps().follow}><span class="st" title={STAGE_DESC[inf()!.stage]}>{STAGE_NAME[inf()!.stage]}</span></Show></span>
+                      <span class="x">×{c().ratio.toFixed(1)}</span>
                     </button>
                   </li>
                 );
@@ -231,14 +431,15 @@ export default function SignalMap(props: {
               <div class="cap">{det()!.p.m != null
                 ? `지금 ${det()!.p.m}회 · 평소 ${fmtB(det()!.p.b!)}회${det()!.p.rank != null ? ` · 레딧 ${det()!.p.rank}위` : ""}${det()!.lv ? ` · ${LV_KO[det()!.lv!]}` : ""}`
                 : "이 시각엔 레딧 언급 목록 밖"}
-                <Show when={det()!.inf}>{" · "}<span title={STAGE_DESC[det()!.inf!.stage]}>{STAGE_NAME[det()!.inf!.stage]}</span></Show>
+                <Show when={det()!.inf && ps().follow}>{" · "}<span title={STAGE_DESC[det()!.inf!.stage]}>{STAGE_NAME[det()!.inf!.stage]}</span></Show>
               </div>
               <svg class="spark" viewBox="0 0 360 110" aria-label={`${det()!.tk} 72시간 언급`}>
                 <path class="ln-k" d={det()!.sp.k} /><path class="ln-b" d={det()!.sp.b} /><path class="ln-m" d={det()!.sp.m} />
+                <line class="head" x1={det()!.sp.sx(ps().pos)} x2={det()!.sp.sx(ps().pos)} y1="0" y2="110" />
               </svg>
               <div class="cap">실선 지금 언급 · 점선 평소 · 점점선 ×3 기준 — 최근 {n()}시간</div>
               <div class="px">
-                <span class="lbl">가격(참고)</span>
+                <span class="lbl">{ps().follow ? "가격(참고)" : "지금 가격(참고)"}</span>
                 <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">신호 목록 밖 — 상세 차트에서 확인</span>}>
                   <b>{fmtPrice(det()!.inf!.price!)}</b>
                   <Show when={det()!.inf!.price_session && det()!.inf!.price_session !== "regular"}>
