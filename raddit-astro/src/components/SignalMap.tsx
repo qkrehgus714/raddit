@@ -8,11 +8,20 @@
  * 움직임: 72시간 재생(재생·일시정지·속도·슬라이더), 프레임 사이 보간, 6시간 꼬리,
  * ×3(강·급증) 진입 순간 파동과 목록 강조, 새로 들어온 종목 페이드인, 숫자 카운트업.
  * 페이지가 열려 있으면 정시+5분마다 다시 받아 새 프레임이 하나 붙으면 한 칸 움직인다.
- * prefers-reduced-motion 이면 보간·파동·꼬리 없이 시각 단위 정지 화면. 탭이 숨으면 rAF 를 멈춘다.
+ * 지금 시각을 보는 동안의 상시 움직임(mapMotion.ts):
+ *  - 미끄러짐: 실시간·정시 새 값이 오면 점이 다음 갱신 예정 시각까지 등속으로 새 자리로 간다.
+ *    숫자·목록·판정은 즉시 새 값. 3px 넘게 남으면 점선 고리가 실제 자리를 표시. 1~15fps 가변.
+ *  - 맥박: 신호·관찰 종목 중 최근 약 3시간 언급이 는 점만 제자리에서 밝아졌다 어두워진다(20fps).
+ * prefers-reduced-motion 이면 보간·파동·꼬리·미끄러짐·맥박 없이 시각 단위 정지 화면.
+ * 탭이 숨으면 모든 루프를 멈추고, 지도가 화면 밖이면 미끄러짐·맥박 루프도 멈춘다.
  */
 import { batch, createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from "solid-js";
 import type { MentionHistory } from "../lib/mentionHistory";
 import { advance, crossings, interp, mergeUpdate, nextFetchDelay, remapPos, sameLive, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
+import {
+  enteredSignal, glideAt, glideDuration, glideFps, glideFrom, growthRate, phaseOf, pulsePeriod, pulseWave, PULSE_FPS,
+  type Glide, type XY,
+} from "../lib/mapMotion";
 import {
   domainOf, endAnchored, labelCap, levelAt, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths,
   type Box, type ListItem,
@@ -133,24 +142,29 @@ export default function SignalMap(props: {
       });
   };
 
-  // ── 실시간 점: 화면이 보이는 동안 LIVE_MS 마다 서버 폴러 결과를 받아, 값이 바뀌었으면 한 칸 이동
+  // ── 실시간 점: 화면이 보이는 동안 LIVE_MS 마다 서버 폴러 결과를 받는다.
+  // 값이 바뀌면 숫자·목록·판정은 바로 새 값, 점 위치는 미끄러짐 효과(아래)가 다음 갱신까지 등속으로 옮긴다.
   let liveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 미끄러짐 길이 = 다음 갱신 예정까지(서버 확인 주기, 클라이언트 조회 간격 이상) */
+  let glideMs = LIVE_MS, snapGlide = false;
   const applyLive = (d: LiveSnap) => {
     if (!d.ts) return; // 서버가 막 재기동해 아직 계산 전
     if (d.ts < (liveInfo()?.checked ?? 0)) return; // 늦게 도착한 옛 응답
     setLiveInfo({ checked: d.ts, changed: d.changed_at, poll: d.poll_s ?? 90 });
+    glideMs = glideDuration(d.poll_s, LIVE_MS);
     const b = base(), cur = lives()[lives().length - 1];
-    // 지도 값(언급·기준선·순위·등급)이 하나라도 바뀌었을 때만 새 프레임
+    // 지도 값(언급·기준선·순위·등급)이 하나라도 바뀌었을 때만 바꿔 넣는다
     if (!b || (cur && (d.ts <= cur.ts || sameLive(cur, d)))) return;
-    const s = ps();
-    const next = cur ? [cur, d] : [d];
-    const nn = withLive(b, next).frames.length;
-    if (nn <= (hist()?.frames.length ?? 0) && !cur) return; // 정시 이력보다 오래된 값
-    if (s.follow && !s.playing && !s.reduced && nn > 1) {
-      batch(() => { setLives(next); setPs({ ...s, pos: nn - 2, playing: true, follow: false }); setToNow(true); });
-      kick();
-    } else {
-      batch(() => { setLives([d]); if (s.follow) setPs({ ...s, pos: Math.max(0, withLive(b, [d]).frames.length - 1) }); });
+    const nextH = withLive(b, [d]);
+    if (nextH === b) return; // 정시 이력보다 오래된 값
+    const s = ps(), prevH = hist();
+    // 페이지를 연 직후 첫 실시간 값은 '새로 온 값'이 아니라 처음 보여 주는 지금 값 — 미끄러지지 않고 바로 자리
+    if (!cur) snapGlide = true;
+    batch(() => { setLives([d]); if (s.follow) setPs({ ...s, pos: nextH.frames.length - 1 }); });
+    // ×3 진입 파동: 지금 보던 화면 → 새 값 사이에 강·급증으로 들어온 종목
+    if (s.follow && !s.playing && !s.reduced && prevH?.frames.length) {
+      const h = hist();
+      if (h) fire(enteredSignal(prevH.lv, prevH.frames.length - 1, h.lv, h.frames.length - 1));
     }
   };
   let liveSeq = 0;
@@ -164,12 +178,6 @@ export default function SignalMap(props: {
       .catch(() => {})
       .finally(() => { if (alive && my === liveSeq && !document.hidden) liveTimer = setTimeout(pollLive, LIVE_MS); });
   };
-  // 이동이 끝나면 직전 실시간 프레임을 걷어 낸다(슬라이더 칸이 쌓이지 않게)
-  createEffect(() => {
-    const s = ps(), l = lives();
-    if (s.playing || !s.follow || l.length < 2) return;
-    batch(() => { setLives([l[l.length - 1]]); setPs({ ...ps(), pos: Math.max(0, (hist()?.frames.length ?? 1) - 1) }); });
-  });
   // 이력이 처음 들어오면 실시간도 바로 한 번
   let liveStarted = false;
   createEffect(() => { if (base() && !liveStarted) { liveStarted = true; pollLive(); } });
@@ -179,18 +187,28 @@ export default function SignalMap(props: {
     const onRm = (e: MediaQueryListEvent) => setPs(advance({ ...ps(), reduced: e.matches }, 0, n()));
     rmq?.addEventListener("change", onRm);
     const onVis = () => {
-      if (document.hidden) { cancelAnimationFrame(raf); raf = 0; lastT = 0; clearTimeout(liveTimer); }
-      else { kick(); if (liveStarted) pollLive(); }
+      if (document.hidden) { cancelAnimationFrame(raf); raf = 0; lastT = 0; clearTimeout(liveTimer); stopAmb(); }
+      else { kick(); kickAmb(); if (liveStarted) pollLive(); }
     };
     document.addEventListener("visibilitychange", onVis);
     onCleanup(() => {
       alive = false; clearTimeout(flashT);
       rmq?.removeEventListener("change", onRm);
       document.removeEventListener("visibilitychange", onVis);
-      cancelAnimationFrame(raf); raf = 0; clearTimeout(timer); clearTimeout(liveTimer);
+      cancelAnimationFrame(raf); raf = 0; clearTimeout(timer); clearTimeout(liveTimer); stopAmb();
     });
     const ro = new ResizeObserver(() => setW(Math.round(wrap.clientWidth)));
     ro.observe(wrap);
+    // 지도가 화면 밖이면 미끄러짐·맥박 그리기를 멈춘다(미끄러짐은 시계 기준이라 돌아오면 제자리)
+    if (typeof IntersectionObserver === "function") {
+      const io = new IntersectionObserver((es) => {
+        const v = es[es.length - 1].isIntersecting;
+        setOnScreen(v);
+        if (v) kickAmb(); else stopAmb();
+      });
+      io.observe(wrap);
+      onCleanup(() => io.disconnect());
+    }
     setW(Math.round(wrap.clientWidth));
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setSheet(false); };
     window.addEventListener("keydown", esc);
@@ -213,17 +231,20 @@ export default function SignalMap(props: {
     if (h !== prevHist) { prevHist = h; prevPos = p; return; }
     const from = prevPos; prevPos = p;
     if (from < 0 || from === p || ps().reduced) return;
-    const t = performance.now();
-    countFrom = from; countT0 = t;
-    const crossed = crossings(h.lv, from, p);
-    if (crossed.length) {
-      setRipples([...ripples(), ...crossed.map((tk, k) => ({ id: t + k, tk, t0: t }))]);
-      setFlash(new Set(crossed));
-      clearTimeout(flashT);
-      flashT = setTimeout(() => setFlash(new Set<string>()), FLASH_MS);
-    }
+    countFrom = from; countT0 = performance.now();
+    fire(crossings(h.lv, from, p));
     kick();
   });
+  /** ×3(강·급증) 진입 파동과 목록 강조 */
+  function fire(crossed: string[]) {
+    if (!crossed.length) return;
+    const t = performance.now();
+    setRipples([...ripples(), ...crossed.map((tk, k) => ({ id: t + k, tk, t0: t }))]);
+    setFlash(new Set(crossed));
+    clearTimeout(flashT);
+    flashT = setTimeout(() => setFlash(new Set<string>()), FLASH_MS);
+    kick();
+  }
   const info = createMemo(() => new Map(props.signals().map(s => [s.ticker, s])));
   const list = createMemo<ListItem[]>(() => (hist() && n() ? listAt(hist()!, pos()) : []));
 
@@ -264,28 +285,135 @@ export default function SignalMap(props: {
     for (const tk of h.tickers) out[tk] = h.m[tk].map((m, j) => (m == null || h.b[tk][j] == null ? null : [s.x(h.b[tk][j]!), s.y(m)]));
     return out;
   });
+
+  // ── ③ 미끄러짐: 지금 시각을 보는 동안 점의 목표 자리가 바뀌면 그려진 자리에서 등속으로 따라간다
+  /** 움직이는 점들. 목표는 XY() 마지막 칸 — 축이 바뀌어도 그릴 때 다시 계산한다 */
+  const glides = new Map<string, Glide>();
+  /** 직전 목표 자리(화면 좌표). null = 지금 시각을 보고 있지 않음 */
+  let prevTo: Map<string, XY> | null = null, prevW = 0, glidePxS = 0;
+  /** 미끄러짐 그리기 시계 — 바꿀 때만 draw 가 다시 계산된다 */
+  const [gNow, setGNow] = createSignal(0);
+  const ambient = () => { const s = ps(); return s.follow && !s.playing && !s.reduced; };
+  const glideSpeed = () => {
+    let v = 0;
+    for (const [tk, g] of glides) { const to = prevTo?.get(tk); if (to) v = Math.max(v, Math.hypot(to[0] - g.from[0], to[1] - g.from[1]) / (g.dur / 1000)); }
+    return v;
+  };
+  createEffect(() => {
+    const xy = XY(), L = last(), w = box().W, on = ambient() && n() > 0;
+    const t = performance.now();
+    const targets = () => { const m = new Map<string, XY>(); for (const tk in xy) { const p = xy[tk][L]; if (p) m.set(tk, p); } return m; };
+    // 재생·과거 보기·움직임 줄이기, 또는 크기가 바뀌면(옛 화면 좌표라 의미 없음) 이동 없이 바로 자리
+    if (!on || w !== prevW || snapGlide) {
+      prevW = w; snapGlide = false;
+      if (glides.size) { glides.clear(); setGNow(t); }
+      prevTo = on ? targets() : null;
+      return;
+    }
+    const next = targets();
+    let changed = false;
+    for (const [tk, p] of next) {
+      const old = prevTo?.get(tk);
+      if (!old || Math.hypot(p[0] - old[0], p[1] - old[1]) < 0.05) continue;
+      glides.set(tk, { from: glideFrom(glides.get(tk), old, t), t0: t, dur: glideMs });
+      changed = true;
+    }
+    for (const tk of [...glides.keys()]) if (!next.has(tk)) { glides.delete(tk); changed = true; }
+    prevTo = next;
+    if (changed) { glidePxS = glideSpeed(); setGNow(t); kickAmb(); }
+  });
+
+  // ── ① 맥박: 신호·관찰 종목 중 최근 약 3시간 언급이 는 점. 주기 = 증가율
+  const pulses = createMemo(() => {
+    const h = hist(), out = new Map<string, { T: number; ph: number; sig: boolean; pct: number }>();
+    if (!h || !n()) return out;
+    const L = last();
+    for (const tk of h.tickers) {
+      const c = h.lv[tk]?.[L];
+      if (c !== "s" && c !== "u" && c !== "w") continue;
+      const r = growthRate(h.frames, h.m[tk], L), T = r ? pulsePeriod(r.pct) : 0;
+      if (T > 0) out.set(tk, { T, ph: phaseOf(tk), sig: c !== "w", pct: r!.pct });
+    }
+    return out;
+  });
+  const [onScreen, setOnScreen] = createSignal(true);
+  const [pNow, setPNow] = createSignal(0);
+  const pulseOn = () => ambient() && pulses().size > 0;
+  /** 맥박 세기 0~1 — 맥박 없는 점은 0 */
+  const pulseOf = (tk: string) => {
+    if (!pulseOn()) return 0;
+    const q = pulses().get(tk);
+    return q ? pulseWave(pNow() / 1000, q.T, q.ph) : 0;
+  };
+
+  // ── 상시 움직임 루프: 미끄러짐(1~15fps, 속도에 맞춰)·맥박(20fps) 중 필요한 것만, 쉴 땐 타이머로 잔다
+  let ambRaf = 0, ambT: ReturnType<typeof setTimeout> | undefined, lastG = 0, lastP = 0;
+  const stopAmb = () => { cancelAnimationFrame(ambRaf); ambRaf = 0; clearTimeout(ambT); };
+  const ambTick = () => {
+    ambRaf = 0;
+    if (!alive || document.hidden || !onScreen()) return;
+    const t = performance.now();
+    let wait = Infinity;
+    if (glides.size) {
+      const step = 1000 / glideFps(glidePxS);
+      if (t - lastG >= step - 2) {
+        lastG = t;
+        let ended = false;
+        for (const [tk, g] of glides) { const to = prevTo?.get(tk); if (!to || glideAt(g, to, t).done) { glides.delete(tk); ended = true; } }
+        if (ended) glidePxS = glideSpeed();
+        setGNow(t);
+      }
+      if (glides.size) wait = Math.min(wait, 1000 / glideFps(glidePxS) - (t - lastG));
+    }
+    if (pulseOn()) {
+      const step = 1000 / PULSE_FPS;
+      if (t - lastP >= step - 2) { lastP = t; setPNow(t); }
+      wait = Math.min(wait, step - (t - lastP));
+    }
+    if (wait === Infinity) return;
+    if (wait > 60) ambT = setTimeout(() => { ambRaf = requestAnimationFrame(ambTick); }, wait - 20);
+    else ambRaf = requestAnimationFrame(ambTick);
+  };
+  function kickAmb() {
+    if (!alive || typeof document === "undefined" || document.hidden || ambRaf) return;
+    clearTimeout(ambT);
+    ambRaf = requestAnimationFrame(ambTick);
+  }
+  // 맥박 대상이 생기거나 지금 시각으로 돌아오면 루프를 깨운다
+  createEffect(() => { if (pulseOn() && onScreen()) kickAmb(); });
+
   /** 지금 그릴 위치(보간) — rAF 마다 바뀐다. */
   const draw = createMemo(() => {
-    const h = hist(), xy = XY(), out = new Map<string, { p: [number, number]; op: number; r: number; sig: boolean; lv: string | null; trail: string }>();
+    const h = hist(), xy = XY(), gt = gNow();
+    const out = new Map<string, { p: [number, number]; op: number; r: number; sig: boolean; lv: string | null; trail: string; tgt: XY | null }>();
     if (!h || !n()) return out;
     const i = i0(), j = Math.min(last(), i + 1), f = frac(), cur = pos(), reduced = ps().reduced;
+    const gliding = f === 0 && i === last() && glides.size > 0;
     for (const tk of h.tickers) {
       const a = xy[tk][i], b = f > 0 ? xy[tk][j] : a;
-      const { p, opacity } = f > 0 ? interp(a, b, f) : { p: a, opacity: a ? 1 : 0 };
+      let { p, opacity } = f > 0 ? interp(a, b, f) : { p: a, opacity: a ? 1 : 0 };
       if (!p) continue;
+      // 미끄러지는 중이면 목표(새 값) 대신 지금 지나는 자리에 그리고, 3px 넘게 남으면 목표에 점선 고리
+      const g = gliding ? glides.get(tk) : undefined;
+      let tgt: XY | null = null;
+      if (g) {
+        const to = p, q = glideAt(g, to, gt).p;
+        p = q;
+        if (Math.hypot(to[0] - q[0], to[1] - q[1]) > 3) tgt = to;
+      }
       const lv = levelAt(h, tk, cur), sig = lv === "strong" || lv === "surge";
       const ma = h.m[tk][i], mb = h.m[tk][j], m = ma != null && mb != null ? ma + (mb - ma) * f : (ma ?? mb ?? 0);
       let trail = "";
       if (!reduced) {
         let pen = false;
         for (let k = Math.max(0, i - TRAIL + 1); k <= i; k++) {
-          const q = xy[tk][k];
+          const q = k === i && g ? p : xy[tk][k];
           if (!q) { pen = false; continue; }
           trail += (pen ? "L" : "M") + q[0].toFixed(1) + "," + q[1].toFixed(1); pen = true;
         }
         if (pen && f > 0) trail += "L" + p[0].toFixed(1) + "," + p[1].toFixed(1);
       }
-      out.set(tk, { p, op: opacity, r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, trail });
+      out.set(tk, { p, op: opacity, r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, trail, tgt });
     }
     return out;
   });
@@ -446,6 +574,14 @@ export default function SignalMap(props: {
                 }}</For>
               </g>
               <g>
+                <For each={hist()!.tickers}>{(tk) => {
+                  const d = () => draw().get(tk);
+                  return <Show when={d()?.tgt}>
+                    <circle class="tgt" cx={d()!.tgt![0]} cy={d()!.tgt![1]} r={Math.max(d()!.r + 3, 7)} />
+                  </Show>;
+                }}</For>
+              </g>
+              <g>
                 <For each={ripples()}>{(r) => {
                   const d = () => draw().get(r.tk), k = () => Math.min(1, Math.max(0, (now() - r.t0) / RIPPLE_MS));
                   return <Show when={d()}>
@@ -461,8 +597,13 @@ export default function SignalMap(props: {
                       tabindex="0" role="button" aria-label={`${tk} 상세`}
                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(tk); } }}>
                       <circle class="hit" cx={d()!.p[0]} cy={d()!.p[1]} r={Math.max(d()!.r, 11)} />
-                      <circle classList={{ pt: true, q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r}>
-                        <title>{tk}</title>
+                      {/* 맥박: 퍼지지 않고 제자리에서 밝아졌다 어두워진다 — ×3 진입 파동(퍼지는 고리)과 구별 */}
+                      <Show when={pulseOn() && pulses().get(tk)}>{(q) =>
+                        <circle class="halo" cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r + 3 + 1.5 * pulseOf(tk)}
+                          style={{ opacity: pulseOf(tk) * (q().sig ? 0.4 : 0.22) }} />
+                      }</Show>
+                      <circle classList={{ pt: true, q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r * (1 + 0.12 * pulseOf(tk))}>
+                        <title>{tk}{pulses().get(tk) ? ` · 최근 3시간 언급 +${pulses().get(tk)!.pct.toFixed(1)}%/시` : ""}</title>
                       </circle>
                     </g>
                   </Show>;
