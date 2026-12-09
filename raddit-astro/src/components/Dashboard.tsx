@@ -4,6 +4,7 @@ import { createSignal, createEffect, onMount, onCleanup, createMemo, Show, For }
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, createSeriesMarkers } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams, TickMarkFormatter, ISeriesMarkersPluginApi, SeriesMarker } from "lightweight-charts";
 import { computeDivergences } from "../lib/indicators";
+import { alignMentions, signalDetailRange, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
 import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBands";
 import { fmtPrice, fmtVol, SESSION_TAG, STAGE_NAME, type PriceSession } from "../lib/format";
 import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
@@ -183,6 +184,14 @@ export default function Dashboard() {
   const [chartDim, setChartDim] = createSignal(false);
   const [chartMsg, setChartMsg] = createSignal("");
   const [showDiv, setShowDiv] = createSignal(true);
+  // 레딧 언급 겹침 (#187) — 종목별 시간 언급 이력(/api/mention-series)을 봉 시각에 맞춰 왼쪽 축에
+  const [showMention, setShowMention] = createSignal(true);
+  const [mentionNote, setMentionNote] = createSignal("");
+  /** 서버 언급 이력 첫 시각 — 신호 탭에서 연 상세의 기본 범위를 정한다 */
+  let mentionSince: number | null = null;
+  let mentionData: { ticker: string; data: MentionSeriesData & { since: number | null } } | null = null;
+  let mentionByTime = new Map<number, OverlayPoint>();
+  let mentionSeq = 0;
   const [bidAskPct, setBidAskPct] = createSignal<number | null>(null);
 
   // 게시물
@@ -230,6 +239,9 @@ export default function Dashboard() {
   let ma50Series: ISeriesApi<"Line"> | null = null;
   let bbUpSeries: ISeriesApi<"Line"> | null = null;
   let bbLowSeries: ISeriesApi<"Line"> | null = null;
+  let menMSeries: ISeriesApi<"Line"> | null = null;
+  let menBSeries: ISeriesApi<"Line"> | null = null;
+  let menKSeries: ISeriesApi<"Line"> | null = null;
   let dlgSeq = 0;
   let dlgTimer: ReturnType<typeof setTimeout> | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -410,6 +422,10 @@ export default function Dashboard() {
     ma50Series?.applyOptions({ color: cssVar("--ma-slow") });
     bbUpSeries?.applyOptions({ color: ink3 });
     bbLowSeries?.applyOptions({ color: ink3 });
+    chart.applyOptions({ leftPriceScale: { borderColor: line } });
+    menMSeries?.applyOptions({ color: cssVar("--mention") });
+    menBSeries?.applyOptions({ color: cssVar("--mention-b") });
+    menKSeries?.applyOptions({ color: cssVar("--mention-k") });
   }
 
   function ensureChart() {
@@ -449,12 +465,25 @@ export default function Dashboard() {
     ma50Series = chart.addSeries(LineSeries, { color: cssVar("--ma-slow"), lineWidth: 2, lineStyle: LineStyle.Dotted, ...lineOpts });
     bbUpSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
     bbLowSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
+    // 레딧 언급은 단위가 달라(회) 왼쪽 축에 따로 — 거래량 막대(아래 18%) 위로 그린다
+    // 언급 수는 음수가 없다 — 자동 범위 하한을 0 에 붙이고, 여백에 생기는 음수 눈금은 비운다
+    const menFmt = { type: "custom" as const, formatter: (v: number) => (v < 0 ? "" : `${Math.round(v)}회`), minMove: 0.1 };
+    const menScale = (base: () => any) => {
+      const r = base();
+      return r ? { ...r, priceRange: { minValue: 0, maxValue: Math.max(r.priceRange.maxValue, 4) } } : r;
+    };
+    const menOpts: any = { priceScaleId: "left", priceFormat: menFmt, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: menScale };
+    menKSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-k"), lineWidth: 1, lineStyle: LineStyle.SparseDotted, lastValueVisible: false, ...menOpts });
+    menBSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-b"), lineWidth: 1, lineStyle: LineStyle.Dashed, lastValueVisible: false, ...menOpts });
+    menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lastValueVisible: true, ...menOpts });
+    chart.priceScale("left").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.22 }, borderColor: line });
     chart.subscribeCrosshairMove(onCrosshair);
   }
 
   function destroyChart() {
     if (chart) { chart.remove(); chart = null; }
     candleSeries = volSeries = ma20Series = ma50Series = bbUpSeries = bbLowSeries = null;
+    menMSeries = menBSeries = menKSeries = null;
     divMarkers = null;
     baselineLine = null;
     sessionBands = null;
@@ -471,6 +500,7 @@ export default function Dashboard() {
     ma50Series?.setData([]);
     bbUpSeries?.setData([]);
     bbLowSeries?.setData([]);
+    clearMentions();
     if (baselineLine && candleSeries) { candleSeries.removePriceLine(baselineLine); baselineLine = null; }
     setChartMsg(msg || "");
     setChartMeta("");
@@ -497,8 +527,16 @@ export default function Dashboard() {
     const sub = document.createElement("span");
     sub.textContent = currentTipFmt.format(new Date((param.time as number) * 1000)) + (vd?.value ? " · 거래량 " + fmtVol(vd.value) : "");
     tip.append(strong, ohlc, sub);
+    const mp = showMention() ? mentionByTime.get(param.time as number) : undefined;
+    if (mp) {
+      const men = document.createElement("span");
+      men.className = "tip-men";
+      men.textContent = `레딧 언급 ${mp.m}회` + (mp.b != null ? ` · 평소 ${mp.b.toFixed(1)}회` : "");
+      tip.append(men);
+    }
+    const lift = mp ? 82 : 64;
     tip.style.left = Math.min(param.point.x + 12, wrap.clientWidth - tip.offsetWidth - 8) + "px";
-    tip.style.top = (param.point.y - 64 < 4 ? param.point.y + 14 : param.point.y - 64) + "px";
+    tip.style.top = (param.point.y - lift < 4 ? param.point.y + 14 : param.point.y - lift) + "px";
   }
 
   const axisTickFormatter = (range: string): TickMarkFormatter => (time, tickType) => {
@@ -598,6 +636,7 @@ export default function Dashboard() {
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     divMarkers?.setMarkers(showDiv() ? markers : []);
 
+    drawMentions();
     chart.timeScale().fitContent();
 
     const highs = pts.map((p: any) => p.h != null ? p.h : p.c);
@@ -610,6 +649,61 @@ export default function Dashboard() {
       (isMin && data.prev_close ? ` · 전일 종가 ${fmtPrice(data.prev_close)} (점선)` : " · 점선은 구간 시작가") +
       " · 한국시간 기준"
     );
+  }
+
+  // ── 레딧 언급 겹침 (#187) ──
+  function clearMentions() {
+    menMSeries?.setData([]); menBSeries?.setData([]); menKSeries?.setData([]);
+    mentionByTime = new Map();
+    chart?.applyOptions({ leftPriceScale: { visible: false } });
+  }
+
+  /** 지금 차트 봉에 언급 선을 맞춰 그린다. 봉·언급 둘 중 하나라도 없으면 비운다. */
+  function drawMentions() {
+    if (!chart || !menMSeries) return;
+    const data = lastChartData;
+    const md = mentionData && mentionData.ticker === dlgTicker() ? mentionData.data : null;
+    clearMentions();
+    if (!showMention()) { setMentionNote(""); return; }
+    if (!md) { setMentionNote(mentionData === null ? "" : "레딧 언급 이력을 불러오지 못했습니다"); return; }
+    if (!md.t.length || md.m.every(v => v == null)) { setMentionNote("저장된 레딧 언급 이력이 없는 종목입니다"); return; }
+    if (!data?.points?.length) { setMentionNote(""); return; }
+    const pts = alignMentions(md, data.points.map((p: any) => p.t as number), data.range);
+    const vals = pts.filter((p): p is OverlayPoint => "m" in p);
+    const since = md.since != null ? new Intl.DateTimeFormat("ko-KR", { timeZone: KST_TZ, month: "numeric", day: "numeric" }).format(new Date(md.since * 1000)) : "";
+    if (!vals.length) { setMentionNote(`이 구간에는 레딧 언급 이력이 없습니다 (이력 ${since}부터)`); return; }
+    const line = (f: (p: OverlayPoint) => number | null) => pts.map(p => {
+      const v = "m" in p ? f(p) : null;
+      return v == null ? { time: p.time as UTCTimestamp } : { time: p.time as UTCTimestamp, value: v };
+    });
+    menMSeries.setData(line(p => p.m));
+    menBSeries!.setData(line(p => p.b));
+    menKSeries!.setData(line(p => p.k));
+    mentionByTime = new Map(vals.map(p => [p.time, p]));
+    // 좁은 화면에선 왼쪽 축 눈금을 숨겨 캔들 폭을 지킨다 — 값은 툴팁과 범례로
+    const narrow = (chartWrapRef?.clientWidth ?? 999) < 480;
+    chart.applyOptions({ leftPriceScale: { visible: !narrow } });
+    setMentionNote(vals.length < 6 && data.range !== "min"
+      ? `언급 이력은 ${since}부터라 이 범위에선 ${vals.length}봉뿐입니다 — 5분봉에서 잘 보입니다` : `이력 ${since}부터`);
+  }
+
+  async function loadMentions(ticker: string) {
+    const seq = ++mentionSeq;
+    mentionData = null;
+    try {
+      const res = await fetch(`/api/mention-series?ticker=${encodeURIComponent(ticker)}`);
+      const d = await res.json();
+      if (seq !== mentionSeq) return;
+      if (!res.ok) throw new Error(d.error || res.status);
+      mentionData = { ticker, data: d };
+      if (d.since != null) mentionSince = d.since;
+    } catch {
+      if (seq !== mentionSeq) return;
+      mentionData = { ticker, data: { t: [], m: [], b: [], K: 2, since: null } };
+      setMentionNote("레딧 언급 이력을 불러오지 못했습니다");
+      return;
+    }
+    drawMentions();
   }
 
   // ── 상세 모달 ──
@@ -625,14 +719,15 @@ export default function Dashboard() {
       ? `레딧 24시간(${p.at}): 언급 ${p.m}회 · 평소 ${p.b.toFixed(1)}회 · ×${p.ratio.toFixed(1)}${p.rank != null ? ` · 레딧 ${p.rank}위` : ""}${row ? (p.now ? ` · ${STAGE_NAME[row.stage]}` : ` (현재 단계: ${STAGE_NAME[row.stage]})`) : ""}`
       : "이 시각 레딧 언급 상위 목록에 없는 종목";
     openDetail(p.ticker, (row?.name ?? inf?.name) ?? undefined,
-      { reddit, price: row?.price ?? null, session: row?.price_session ?? null, regular: row?.regular_price ?? null });
+      { reddit, price: row?.price ?? null, session: row?.price_session ?? null, regular: row?.regular_price ?? null },
+      signalDetailRange(mentionSince, Date.now() / 1000));
   };
   /** 장외가 표시: 상세 차트의 현재가는 정규장 가격이라, 신호의 장외가를 따로 밝힌다. */
   const [dlgExtPrice, setDlgExtPrice] = createSignal("");
 
-  function openDetail(ticker: string, fallbackName?: string, ctx?: DetailCtx) {
+  function openDetail(ticker: string, fallbackName?: string, ctx?: DetailCtx, range = "day") {
     const d = rows().find(r => r.ticker === ticker) || null;
-    setDlgTicker(ticker); setDlgRange("day");
+    setDlgTicker(ticker); setDlgRange(range);
     setDlgName((d && d.name) || fallbackName || "");
     setDlgPrice(d && d.price != null ? fmtPrice(d.price) : "");
     setDlgChgHtml(d && d.chg != null
@@ -654,7 +749,9 @@ export default function Dashboard() {
     setDlgOpen(true);
     document.body.classList.add("modal-open");
     clearChart();
+    setMentionNote("");
     loadDetail();
+    loadMentions(ticker);
     loadPosts(ticker);
     // 펀더멘털(SEC EDGAR)·공매도(FINRA)는 주식 전용 개념 — 크립토 티커는 조회하지 않음
     if (!isCryptoTicker(ticker)) {
@@ -664,7 +761,7 @@ export default function Dashboard() {
   }
 
   function closeDetail() {
-    setDlgTicker(""); dlgSeq++;
+    setDlgTicker(""); dlgSeq++; mentionSeq++; mentionData = null;
     clearTimeout(dlgTimer!); dlgTimer = null;
     lastChartData = null;
     hideTip();
@@ -1258,7 +1355,16 @@ export default function Dashboard() {
               <button class={dlgRange() === v ? "active" : ""} onClick={() => { setDlgRange(v); loadDetail(); }}>{l}</button>
             )}</For>
             <button class={"div-toggle" + (showDiv() ? " active" : "")} onClick={() => { setShowDiv((v) => !v); if (lastChartData) drawChart(lastChartData); }}>다이버전스</button>
+            <button class={"div-toggle" + (showMention() ? " active" : "")} aria-pressed={showMention()} onClick={() => { setShowMention((v) => !v); drawMentions(); }}>레딧 언급</button>
           </div>
+          <Show when={showMention()}>
+            <div class="men-legend">
+              <span class="men-key"><i class="sw m"></i>레딧 언급(24시간, 왼쪽 축)</span>
+              <span class="men-key"><i class="sw b"></i>평소</span>
+              <span class="men-key"><i class="sw k"></i>×3 기준</span>
+              <Show when={mentionNote()}><span class="men-note">{mentionNote()}</span></Show>
+            </div>
+          </Show>
           <div id="chart-wrap" classList={{ dim: chartDim() }} ref={chartWrapRef}>
             <div class="chart-canvas" ref={chartContainerRef}></div>
             <div class="chart-msg" hidden={!chartMsg()}>{chartMsg()}</div>
