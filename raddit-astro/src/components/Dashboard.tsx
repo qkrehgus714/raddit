@@ -709,8 +709,12 @@ export default function Dashboard() {
       // 갱신 실패면 받아 둔 이력을 그대로 쓴다. 처음부터 실패한 경우만 오류로 표시
       if (mentionData?.ticker === ticker && mentionData.data) { mentionData.at = Date.now(); return; }
       mentionData = { ticker, data: null, err: true, at: Date.now() };
+      // 자동 범위 보정 대상은 남겨 둔다 — 주기 재시도가 성공하면 그때 보정한다
+      drawMentions();
+      return;
     }
-    // 신호 탭에서 자동으로 고른 범위를 실제 이력 길이로 보정 (사용자가 범위를 고르지 않았을 때만)
+    // 신호 탭에서 자동으로 고른 범위를 실제 이력 길이로 보정 (사용자가 범위를 고르지 않았을 때만).
+    // 성공한 응답에서만 — 실패로 대상을 지우면 재시도가 성공해도 보정하지 못한다
     if (autoRangeTicker === ticker && dlgTicker() === ticker) {
       autoRangeTicker = null;
       const want = signalDetailRange(mentionSince, Date.now() / 1000);
