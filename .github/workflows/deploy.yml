@@ -20,9 +20,13 @@ jobs:
         run: |
           case "$GITHUB_REF_NAME" in
             main) echo "env=prod" >> "$GITHUB_OUTPUT"; echo "tag=true" >> "$GITHUB_OUTPUT"
-                  echo "url=https://raddit.43-200-205-8.sslip.io/" >> "$GITHUB_OUTPUT" ;;
+                  echo "url=https://raddit.43-200-205-8.sslip.io/" >> "$GITHUB_OUTPUT"
+                  echo "expect=200" >> "$GITHUB_OUTPUT" ;;
+            # 개발은 Caddy basic_auth 뒤에 있다. 비밀번호를 러너에 두지 않고 401(Caddy·TLS 살아 있음)만 본다.
+            # 앱 자체 기동은 deploy.sh 가 서버 안에서 127.0.0.1 로 확인하고, 실패하면 앞 단계가 실패한다.
             dev)  echo "env=dev" >> "$GITHUB_OUTPUT"; echo "tag=false" >> "$GITHUB_OUTPUT"
-                  echo "url=https://raddit-dev.43-200-205-8.sslip.io/" >> "$GITHUB_OUTPUT" ;;
+                  echo "url=https://raddit-dev.43-200-205-8.sslip.io/" >> "$GITHUB_OUTPUT"
+                  echo "expect=401" >> "$GITHUB_OUTPUT" ;;
             *) echo "unsupported ref" >&2; exit 1 ;;
           esac
 
@@ -98,4 +102,14 @@ jobs:
           ssh "raddit-deploy@${HOST}" "sudo /opt/raddit/deploy.sh $ENV /tmp/$B"
 
       - name: Smoke test
-        run: curl -fsS -m 20 -o /dev/null -w "%{http_code}\n" --retry 5 --retry-delay 3 "${{ steps.env.outputs.url }}"
+        env:
+          URL: ${{ steps.env.outputs.url }}
+          EXPECT: ${{ steps.env.outputs.expect }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            CODE=$(curl -sS -m 20 -o /dev/null -w "%{http_code}" "$URL" || true)
+            echo "attempt $i: $CODE (expect $EXPECT)"
+            [ "$CODE" = "$EXPECT" ] && exit 0
+            sleep 3
+          done
+          exit 1

@@ -4,6 +4,8 @@ raddit.43-200-205-8.sslip.io {
 }
 
 raddit-dev.43-200-205-8.sslip.io {
+	# 개발 서버 비밀번호(basic_auth). 해시는 저장소 밖 서버 전용 파일에 둔다 — setup.sh 참고
+	import /etc/caddy/raddit-dev-auth.caddy
 	encode gzip
 	reverse_proxy 127.0.0.1:4321
 }
