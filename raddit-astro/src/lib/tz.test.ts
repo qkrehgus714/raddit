@@ -39,12 +39,19 @@ describe("tz — 호출마다 Intl.DateTimeFormat 을 만들지 않는다 (#172)
 
   it("반복 호출해도 생성자가 불리지 않는다", () => {
     // 포맷터 하나가 ICU 네이티브 메모리를 잡는다 — 신호 1회 계산에서 5천 개를 만들어 glibc 힙이 130MB 불었다
+    // 옵션을 준 toLocale*String 도 매번 포맷터를 만든다 — 전역 생성자를 거치지 않으므로 따로 감시한다
     const ctor = vi.spyOn(Intl, "DateTimeFormat");
+    const toLocale = [
+      vi.spyOn(Date.prototype, "toLocaleString"),
+      vi.spyOn(Date.prototype, "toLocaleTimeString"),
+      vi.spyOn(Date.prototype, "toLocaleDateString"),
+    ];
     for (let i = 0; i < 100; i++) {
       etDay(1_796_000_000 + i * 3600);
       kstDateTime(new Date());
       kstTime(new Date());
     }
     expect(ctor).not.toHaveBeenCalled();
+    for (const s of toLocale) expect(s).not.toHaveBeenCalled();
   });
 });
