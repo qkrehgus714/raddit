@@ -10,6 +10,7 @@
  * 판정은 전부 순수 함수다(입출력만으로 테스트). 아래쪽의 폴러·저장만 부수효과가 있다.
  */
 
+import { decodeEntities, type PriceSession } from "./format";
 import type { DatabaseSync } from "node:sqlite";
 import { getDb, openReadOnly } from "./db";
 import * as up from "./upstream";
@@ -202,6 +203,21 @@ export function hasOvernightPrice(q: Pick<SpikeQuote, "ext_price" | "market_stat
   return q.market_state === "OVERNIGHT" && q.ext_price != null;
 }
 
+/**
+ * 표시 가격과 그 세션. 장외 체결가가 있으면 그것을 보이되 어떤 세션 가격인지 함께 낸다 —
+ * 신호 행($89.10 야간)과 상세 차트($96.12 정규장)가 말없이 달라 보이던 문제 (#174).
+ */
+export function priceOf(q: Pick<SpikeQuote, "price" | "ext_price" | "market_state">): {
+  price: number | null; price_session: PriceSession | null; regular_price: number | null;
+} {
+  const regular = q.price ?? null;
+  if (q.ext_price != null && q.market_state && q.market_state !== "REGULAR") {
+    const session: PriceSession = q.market_state === "PRE" ? "pre" : q.market_state === "OVERNIGHT" ? "overnight" : "post";
+    return { price: q.ext_price, price_session: session, regular_price: regular };
+  }
+  return { price: regular, price_session: regular == null ? null : "regular", regular_price: regular };
+}
+
 /** 5거래일 변화율 — 오늘(ET) 봉은 빼고, 마지막 완료 종가 / 그 5거래일 전 종가 − 1. */
 export function p5FromDaily(points: Array<{ t: number; c: number | null }>, todayEt: string): number | null {
   const closes = points.filter(p => p.c != null && etDay(p.t) !== todayEt).map(p => p.c as number);
@@ -248,7 +264,11 @@ export interface SignalItem {
   accel_1h: number | null;
   rank: number;
   rank_24h_ago: number | null;
+  /** 표시 가격 — 장외면 장외가. 어떤 가격인지는 price_session 이 밝힌다 */
   price: number | null;
+  price_session: PriceSession | null;
+  /** 직전 정규장 가격 (상세 차트의 현재가와 같은 값) */
+  regular_price: number | null;
   p1: number | null;
   p5: number | null;
   market_state: string | null;
@@ -267,6 +287,8 @@ export interface UnrelatedItem {
   ticker: string;
   name: string | null;
   price: number | null;
+  price_session: PriceSession | null;
+  regular_price: number | null;
   p1: number | null;
   p5: number | null;
   mentions: number;
@@ -344,7 +366,7 @@ export function pickUnrelated(
     const prev = best.get(r.ticker);
     if (prev && prev.source === "screener") continue;
     best.set(r.ticker, {
-      ticker: r.ticker, name: r.quote.name, price: r.quote.ext_price ?? r.quote.price,
+      ticker: r.ticker, name: r.quote.name, ...priceOf(r.quote),
       p1: p1 == null ? null : round2(p1), p5: r.p5 == null ? null : round2(r.p5),
       mentions: M, market_state: r.quote.market_state, p1_overnight: hasOvernightPrice(r.quote), source: r.source,
     });
@@ -627,7 +649,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
       ratio: round2(ratio), delta: round2(c.it.mentions - c.base.value),
       accel_1h: accel == null ? null : round2(accel),
       rank: c.rank, rank_24h_ago: c.it.rank_24h_ago || null,
-      price: q ? (q.ext_price ?? q.price) : null,
+      ...(q ? priceOf(q) : { price: null, price_session: null, regular_price: null }),
       p1: p1 == null ? null : round2(p1), p5: p5 == null ? null : round2(p5),
       market_state: q?.market_state ?? null,
       p1_overnight: q ? hasOvernightPrice(q) : false,
@@ -742,12 +764,6 @@ export function compareItems(a: SignalItem, b: SignalItem): number {
 }
 
 function round2(v: number): number { return Math.round(v * 100) / 100; }
-
-/** ApeWisdom 의 name 은 HTML 엔티티가 이스케이프된 채로 온다 (S&amp;P). */
-function decodeEntities(s: string | undefined): string | undefined {
-  return s?.replace(/&amp;/g, "&").replace(/&#0?39;/g, "'").replace(/&quot;/g, '"')
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">");
-}
 
 /** /api/signals 응답 — 최신 계산 결과 + FINRA 숏 비중. 아직 계산 전이면 한 번 돌린다. */
 export async function getSignals(): Promise<SignalsPayload> {

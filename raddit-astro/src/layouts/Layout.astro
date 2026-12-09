@@ -148,6 +148,8 @@
   .pill.down { color: var(--down); background: var(--down-soft); }
   .pill.flat { color: var(--ink-2); background: transparent; border: 1px solid var(--line); }
   .pill.new  { color: var(--accent); background: var(--accent-soft); }
+  /* 순위변동은 가격이 아니다 — 등락색(적·청) 대신 중립 (#174) */
+  .pill.mv   { color: var(--ink-2); background: transparent; border: 1px solid var(--line); }
 
   .mention-cell { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
   .mbar-track { width: 110px; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
@@ -214,6 +216,7 @@
   .dlg-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
   .dlg-title .tk { font-size: 1.3rem; }
   .dlg-price { display: flex; align-items: baseline; gap: 10px; margin-top: 2px; }
+  .dlg-price .ext { font-size: .8rem; color: var(--ink-3); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }
   .dlg-price .now { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
   .dlg-close {
     cursor: pointer; border: 1px solid var(--line); background: none; color: var(--ink-2);
@@ -332,6 +335,22 @@
   .srt-chg.up { color: var(--up); } .srt-chg.down { color: var(--down); }
   .mini-chart { height: 72px; margin: 0 -4px; }
   .srt-foot { display: flex; justify-content: space-between; font-size: .72rem; color: var(--ink-3); font-variant-numeric: tabular-nums; line-height: 1.25; }
+
+  /* 모바일 ≤640px: 표를 가로 스크롤 뒤에 숨기지 않고 핵심 열만 남긴다 (#174) */
+  @media (max-width: 640px) {
+    table.list-table, table.sig-table { min-width: 0; }
+    table.list-table th:nth-child(1), table.list-table td:nth-child(1),
+    table.list-table th:nth-child(5), table.list-table td:nth-child(5),
+    table.list-table th:nth-child(7), table.list-table td:nth-child(7),
+    table.list-table th:nth-child(8), table.list-table td:nth-child(8),
+    table.list-table th:nth-child(9), table.list-table td:nth-child(9) { display: none; }
+    table.list-table .mbar-track, table.list-table .mdelta { display: none; }
+    table.sig-table th:nth-child(n+6), table.sig-table td:nth-child(n+6),
+    table.sig-table th:nth-child(4), table.sig-table td:nth-child(4) { display: none; }
+    table.sig-table tr.sig-group td { display: table-cell; }
+    table.list-table th, table.list-table td, table.sig-table th, table.sig-table td { padding-left: 6px; padding-right: 6px; }
+    table.list-table .name, table.sig-table .name { display: inline-block; max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+  }
 </style>
 </head>
 <body>

@@ -81,3 +81,16 @@ describe("fetchMentions — 페이지 일부 실패 허용 (B-3)", () => {
     await expect(fetchMentions("all-stocks")).rejects.toThrow();
   });
 });
+
+describe("fetchMentions — 종목명 HTML 엔티티 (#174)", () => {
+  beforeEach(() => _resetMentionsCache());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("ApeWisdom 이 이스케이프한 name 을 풀어서 준다 — 목록·신호 공통", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      pages: 1, results: [{ rank: 1, ticker: "DJT", name: "Trump Media &amp; Technology Group", mentions: 8, upvotes: 1 }],
+    })));
+    const [it0] = await fetchMentions("all-stocks");
+    expect(it0.name).toBe("Trump Media & Technology Group");
+  });
+});
