@@ -202,6 +202,15 @@
   /* 순위변동은 가격이 아니다 — 등락색(적·청) 대신 중립 (#174) */
   .pill.mv   { color: var(--ink-2); background: transparent; border: 1px solid var(--line); }
 
+  /* 장외(프리·애프터) 등락 — 정규장 pill 아래 보조 표기 (#111) */
+  .ext-chg {
+    display: block; margin-top: 3px;
+    font-family: var(--num); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--ink-2);
+  }
+  .ext-chg.up   { color: var(--up); }
+  .ext-chg.down { color: var(--down); }
+
   .mention-cell { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
   .mbar-track { width: 100px; height: 6px; border-radius: 3px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
   .mbar { height: 100%; background: var(--bar); min-width: 3px; }
@@ -550,6 +559,7 @@
     .mrc .r1 .mdelta { font-weight: 400; min-width: 0; }
     .mrc .l2 { font-family: var(--num); font-size: 13px; display: flex; gap: 8px; align-items: baseline; }
     .mrc .l2 .pill { min-width: 0; padding: 0 5px; }
+    .mrc .l2 .ext-chg { margin-top: 0; }
     .mrc .r2 { text-align: right; }
     .mrc .r2 .pill { min-width: 0; }
     .mrc .l3 { grid-column: 1 / -1; font-size: 12px; color: var(--ink-2); display: flex; gap: 4px 12px; flex-wrap: wrap; }

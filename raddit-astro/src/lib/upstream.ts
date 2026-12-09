@@ -153,6 +153,10 @@ export interface Quote {
   volume: number | null;
   type?: string | null;
   exchange?: string | null;
+  // 장외 시세 (#111) — spark엔 없는 필드라 attachBidAskBatch(v7/quote)에서 채운다
+  market_state?: string | null;
+  ext_price?: number | null;
+  ext_change_pct?: number | null;
 }
 
 /**
@@ -233,6 +237,47 @@ export function parseBidAsk(q: any): BidAsk {
   };
 }
 
+export interface ExtQuote {
+  market_state: string | null;   // PRE · REGULAR · POST · POSTPOST · CLOSED
+  ext_price: number | null;      // 세션에 따른 장외 체결가
+  ext_change_pct: number | null; // 정규장 종가 대비 장외 등락률 (%)
+}
+
+/**
+ * v7/quote 응답 1건 → 장외(프리·애프터) 시세 (#111).
+ *
+ * 대시보드 등락률은 spark의 regularMarketPrice 기반인데, 이 값은 정규장에만
+ * 갱신되고 장외에는 직전 종가에 고정된다. spark 응답에는 preMarket·postMarket
+ * 필드가 아예 없어 장외 등락을 표현할 방법이 없으므로, 이미 호가잔량 조회로
+ * v7/quote를 부르고 있는 경로에서 장외 필드를 함께 뽑아 쓴다 (추가 요청 0).
+ */
+/** parseExtQuote 가 읽는 v7/quote 필드. 야후가 빼먹는 일이 잦아 전부 선택이다. */
+export interface YahooExtQuoteFields {
+  marketState?: string | null;
+  regularMarketPrice?: number | null;
+  preMarketPrice?: number | null;
+  preMarketChangePercent?: number | null;
+  postMarketPrice?: number | null;
+  postMarketChangePercent?: number | null;
+}
+
+export function parseExtQuote(q: YahooExtQuoteFields): ExtQuote {
+  const state: string | null = q.marketState ?? null;
+  const pre = state === "PRE";
+  const post = ["POST", "POSTPOST", "CLOSED"].includes(state ?? "");
+  const price: number | null = (pre ? q.preMarketPrice : post ? q.postMarketPrice : null) ?? null;
+  if (price == null) return { market_state: state, ext_price: null, ext_change_pct: null };
+  // Yahoo가 changePercent를 누락하는 응답이 있어 정규장 종가 대비로 보완
+  const rawPct: number | null =
+    (pre ? q.preMarketChangePercent : q.postMarketChangePercent)
+    ?? (q.regularMarketPrice ? ((price - q.regularMarketPrice) / q.regularMarketPrice) * 100 : null);
+  return {
+    market_state: state,
+    ext_price: round4(price),
+    ext_change_pct: rawPct == null ? null : round4(rawPct),
+  };
+}
+
 export async function fetchBidAsk(ticker: string, retry = true): Promise<BidAsk | null> {
   try {
     const { cookie, crumb } = await getYahooAuth();
@@ -280,6 +325,9 @@ export async function attachBidAskBatch(items: MentionItem[], chunkSize = 40, co
       c.buy_ratio_pct = ba.buy_ratio_pct;
       const total = (ba.bid_size ?? 0) + (ba.ask_size ?? 0);
       c.bidAskTotal = total > 0 ? total : null;
+      // 같은 응답에 장외 시세도 들어 있어 추가 요청 없이 부착 (#111).
+      // spark 실패로 quote가 없는 종목은 애초에 표시 대상이 아니므로 건너뛴다.
+      if (c.quote) Object.assign(c.quote, parseExtQuote(q));
     }
   };
   const chunks: MentionItem[][] = [];
