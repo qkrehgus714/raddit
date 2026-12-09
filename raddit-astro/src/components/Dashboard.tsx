@@ -5,7 +5,8 @@ import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType,
 import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams, TickMarkFormatter, ISeriesMarkersPluginApi, SeriesMarker } from "lightweight-charts";
 import { computeDivergences } from "../lib/indicators";
 import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBands";
-import { fmtPrice, fmtVol, SESSION_TAG, STAGE_DESC, STAGE_NAME, type PriceSession } from "../lib/format";
+import { fmtPrice, fmtVol, SESSION_TAG, STAGE_NAME, type PriceSession } from "../lib/format";
+import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
 
 // ── 상수 ──
 const FALSE_POSITIVE = new Set(["EU","IQ","RR","LINK","DC","API","LOT","ALL","PR","MA","D","ES","GL","IP","CAT","MU","ON","SO","IT","GO","AN","BE"]);
@@ -112,23 +113,14 @@ export default function Dashboard() {
     p1: number | null; p5: number | null;
     mentions: number; market_state: string | null; p1_overnight?: boolean; source: "watch" | "screener"; short_vol_pct: number | null;
   }
-  type Segment = "all" | Stage | "unrelated";
   const [sigRows, setSigRows] = createSignal<SignalRow[]>([]);
   const [sigUnrelated, setSigUnrelated] = createSignal<UnrelatedRow[]>([]);
-  const [sigAt, setSigAt] = createSignal("");
-  const [sigBaseline, setSigBaseline] = createSignal<{ mode: string; coverage_7d: number; days?: number } | null>(null);
-  /** 기준선 라벨 — "7일"이 아니라 실제로 쌓인 일수 (S1). */
-  const baselineLabel = () => {
-    const d = sigBaseline()?.days;
-    return d != null && d > 0 ? `최근 ${d}일 평균 (지난 24시간 제외)` : "최근 며칠 평균 (지난 24시간 제외)";
-  };
   // 23/5 거래(2026-12-06~): 서버가 ET 벽시계로 판정한 현재 세션. 야간 가격은 참고용으로 구분해 보인다.
   type Session = "overnight" | "pre" | "regular" | "post" | "closed";
   const [sigSession, setSigSession] = createSignal<Session | null>(null);
   const [sigErr, setSigErr] = createSignal("");
   const [sigLoading, setSigLoading] = createSignal(false);
-  const [segment, setSegment] = createSignal<Segment>("all");
-  const [watchOpen, setWatchOpen] = createSignal(false);
+  const [unrelOpen, setUnrelOpen] = createSignal(false);
 
   const loadSignals = async () => {
     setSigLoading(true);
@@ -138,8 +130,6 @@ export default function Dashboard() {
       const d = await res.json();
       setSigRows(d.items ?? []);
       setSigUnrelated(d.unrelated ?? []);
-      setSigAt(d.generated_at ?? "");
-      setSigBaseline(d.baseline ?? null);
       setSigSession(d.session ?? null);
       setSigErr("");
     } catch {
@@ -157,16 +147,8 @@ export default function Dashboard() {
     onCleanup(() => clearInterval(id));
   });
 
-  // 단계는 색(신호등)이 아니라 말로 구분한다 — 초록·주황·파랑이 매수·주의·매도로 읽혀서 (#174)
-  const STAGE_LABEL = STAGE_NAME, STAGE_SHORT = STAGE_NAME, STAGE_HINT = STAGE_DESC;
-  const sigMain = createMemo(() => sigRows().filter(r => r.level !== "watch"
-    && (segment() === "all" || segment() === r.stage)));
-  const sigWatch = createMemo(() => sigRows().filter(r => r.level === "watch"
-    && (segment() === "all" || segment() === r.stage)));
-  const segCount = (seg: Segment) => seg === "unrelated" ? sigUnrelated().length
-    : sigRows().filter(r => r.level !== "watch" && (seg === "all" || r.stage === seg)).length;
   const SESSION_LABEL: Record<Session, string> = {
-    overnight: "🌙 야간 거래 중 · 가격은 참고용", pre: "프리마켓 · 가격은 참고용", regular: "정규장",
+    overnight: "야간 거래 중 · 가격은 참고용", pre: "프리마켓 · 가격은 참고용", regular: "정규장",
     post: "애프터마켓 · 가격은 참고용", closed: "휴장",
   };
   /** 당일(p1) 칸 툴팁 — 어떤 세션 가격이 섞였는지 밝힌다. */
@@ -184,53 +166,6 @@ export default function Dashboard() {
       <br /><span class="sig-flag" title="장외 체결가 — 거래가 얇아 참고용">{SESSION_TAG[props.session!]}</span></Show></>
   );
   const pctClass = (v: number | null) => `pill ${v == null || v === 0 ? "flat" : v > 0 ? "up" : "down"}`;
-  const SignalTr = (props: { r: SignalRow }) => {
-    const r = props.r;
-    const rankDelta = r.rank_24h_ago != null ? r.rank_24h_ago - r.rank : null;
-    return (
-      <tr tabindex="0" classList={{ "sig-watch": r.level === "watch" }}
-        onClick={() => openDetail(r.ticker, r.name ?? undefined, sigCtx(r))}
-        onKeyDown={(e) => { if (e.key === "Enter") openDetail(r.ticker, r.name ?? undefined, sigCtx(r)); }}>
-        <td><span class={`stage ${r.stage}`} title={STAGE_HINT[r.stage]}>{STAGE_LABEL[r.stage]}</span>
-          <Show when={r.level === "strong"}><br /><span class="pill new" title="언급 20 이상 · 평소의 5배 이상">강</span></Show></td>
-        <td class="left"><span class="tk">{r.ticker}</span>
-          <For each={r.flags}>{(f) => (
-            <span class="sig-flag" title={f === "word_ticker" ? "일반 단어와 겹쳐 잘못 집계될 수 있는 티커" : f === "etf" ? "거시 이슈 반응일 수 있음" : "최근 1시간 언급이 빠르게 늘고 있음"}>
-              {f === "etf" ? "ETF" : f === "word_ticker" ? "단어 티커" : "가속 중"}</span>
-          )}</For>
-          <br /><span class="name">{r.name || ""}</span></td>
-        <td><strong>{r.mentions}</strong>
-          <span class={r.baseline_src === "7d" ? "dim" : "sig-temp"} title={r.baseline_src === "7d" ? baselineLabel() : "이력이 2일치 쌓이기 전 임시 기준선 (하루 전 24시간 언급)"}>
-            {" · 평소 "}{r.baseline.toFixed(r.baseline < 10 ? 1 : 0)}{r.baseline_src === "7d" ? "" : " (전일)"}
-          </span>
-          <br /><span class="dim">×{r.ratio.toFixed(1)}</span></td>
-        <td>{rankDelta != null
-          ? <span class="pill mv">
-              {rankDelta > 0 ? "▲" + rankDelta : rankDelta < 0 ? "▼" + (-rankDelta) : "—"}</span>
-          : <span class="pill new">NEW</span>}</td>
-        <td><span class={pctClass(r.p1)} title={p1Title(r.market_state, r.p1_overnight)}>{fmtPct(r.p1)}</span><OvernightTag on={r.p1_overnight} /></td>
-        <td><span class={pctClass(r.p5)}>{fmtPct(r.p5)}</span></td>
-        <td class="left dim">{r.first_seen != null
-          ? <>{agoText(r.first_seen)}{r.prev_stage ? <><br />{STAGE_SHORT[r.prev_stage]} → {STAGE_SHORT[r.stage]}</> : null}</>
-          : "-"}</td>
-        <td class="left">{r.news === "none"
-          ? <span class="news-badge">뉴스 없음</span>
-          : r.news === "recent"
-            ? <a class="news-badge has" href={r.news_url ?? "#"} target="_blank" rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()} title={r.news_title ?? ""}>뉴스 있음</a>
-            : r.news === "unknown" ? <span class="news-badge">확인 실패</span> : <span class="dim">-</span>}</td>
-        <td>{r.short_vol_pct != null
-          ? (r.short_vol_pct >= 40 ? <span class="pill down">{r.short_vol_pct.toFixed(0)}%</span>
-            : <span class="dim">{r.short_vol_pct.toFixed(0)}%</span>)
-          : <span class="dim">-</span>}</td>
-      </tr>
-    );
-  };
-  const agoText = (sec: number | null) => {
-    if (sec == null) return "";
-    const m = Math.max(0, Math.round((Date.now() / 1000 - sec) / 60));
-    return m < 60 ? `${m}분 전` : `${Math.floor(m / 60)}시간 전`;
-  };
 
   // 상세 모달
   const [dlgOpen, setDlgOpen] = createSignal(false);
@@ -680,10 +615,18 @@ export default function Dashboard() {
   // ── 상세 모달 ──
   /** 신호에서 연 상세가 보일 레딧·가격 문맥 — 목록 탭($5 필터)에 없는 종목도 있다. */
   interface DetailCtx { reddit: string; price: number | null; session: PriceSession | null; regular: number | null; }
-  const sigCtx = (r: SignalRow): DetailCtx => ({
-    reddit: `레딧 24시간: 언급 ${r.mentions}회 · 평소 ${r.baseline.toFixed(1)}회 · ×${r.ratio.toFixed(1)} · 레딧 ${r.rank}위 · ${STAGE_NAME[r.stage]}`,
-    price: r.price, session: r.price_session ?? null, regular: r.regular_price ?? null,
-  });
+  /**
+   * 지도에서 연 상세 — 언급 숫자는 지도와 같은 시각(정시 이력)으로 맞추고, 단계·가격은 신호 행에서.
+   * 신호 행(90초 갱신)의 언급을 쓰면 지도에서 본 숫자와 어긋나 보인다.
+   */
+  const openFromMap = (p: MapPick, inf: MapSigInfo | null) => {
+    const row = sigRows().find(r => r.ticker === p.ticker);
+    const reddit = p.m != null && p.b != null && p.ratio != null
+      ? `레딧 24시간(${p.at}): 언급 ${p.m}회 · 평소 ${p.b.toFixed(1)}회 · ×${p.ratio.toFixed(1)}${p.rank != null ? ` · 레딧 ${p.rank}위` : ""}${row ? ` · ${STAGE_NAME[row.stage]}` : ""}`
+      : "이 시각 레딧 언급 상위 목록에 없는 종목";
+    openDetail(p.ticker, (row?.name ?? inf?.name) ?? undefined,
+      { reddit, price: row?.price ?? null, session: row?.price_session ?? null, regular: row?.regular_price ?? null });
+  };
   /** 장외가 표시: 상세 차트의 현재가는 정규장 가격이라, 신호의 장외가를 따로 밝힌다. */
   const [dlgExtPrice, setDlgExtPrice] = createSignal("");
 
@@ -1145,7 +1088,7 @@ export default function Dashboard() {
           <h2>{boardTitle()}</h2>
           <span class="hint">{viewMode() === "list" ? "열 제목 클릭 → 정렬 · 행 클릭 → 실시간 차트와 분석"
             : viewMode() === "grid" ? "카드 클릭 → 실시간 차트와 분석"
-            : "평소 대비 레딧 언급 급증 × 가격 단계 · 행 클릭 → 실시간 차트와 분석"}</span>
+            : "점·종목 클릭 → 72시간 언급과 가격(참고)"}</span>
         </div>
         <Show when={viewMode() === "list"}>
         <div class="scroller">
@@ -1237,33 +1180,21 @@ export default function Dashboard() {
           <Show when={marketVal() === "stocks"} fallback={
             <div class="scroller"><table><tbody><tr><td class="empty">신호는 주식만 지원합니다</td></tr></tbody></table></div>
           }>
-          <div class="scroller">
-            <p class="sig-note">레딧 언급이 평소보다 급증한 종목입니다. 과거 데이터상 가격 예측력은 확인되지 않았습니다.</p>
-            <div class="sig-seg" role="group" aria-label="단계 필터">
-              <For each={["all", "early", "active", "down"] as Segment[]}>{(seg) => (
-                <button type="button" class={segment() === seg ? "active" : ""} onClick={() => setSegment(seg)}
-                  title={seg === "all" ? "" : STAGE_HINT[seg as Stage]}>
-                  {seg === "all" ? "전체" : STAGE_LABEL[seg as Stage]} <span class="cnt">{segCount(seg)}</span>
-                </button>
-              )}</For>
-              <span class="sig-sep" aria-hidden="true" />
-              <button type="button" class={segment() === "unrelated" ? "active" : ""} onClick={() => setSegment("unrelated")}
-                title="가격은 급등했지만 레딧 언급은 늘지 않은 종목">
-                레딧 밖 급등 <span class="cnt">{segCount("unrelated")}</span>
-              </button>
-              <span class="hint sig-at">
-                {sigAt() ? `${sigAt()} 기준` : sigLoading() ? "불러오는 중…" : ""}
-                {sigBaseline() && sigBaseline()!.mode !== "7d" ? " · 기준선 일부 임시(전일)" : ""}
-                {sigBaseline() && sigBaseline()!.mode !== "24h" && (sigBaseline()!.days ?? 0) > 0 && sigBaseline()!.days! < 6
-                  ? ` · 평소 기준 ${sigBaseline()!.days}일치 (6일까지 채우는 중)` : ""}
-                {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span></> : null}
-              </span>
-            </div>
+          <div class="sig-wrap">
+            <p class="sig-note">레딧 언급이 평소보다 급증한 종목입니다. 과거 데이터상 가격 예측력은 확인되지 않았습니다.
+              {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span></> : null}</p>
+            <SignalMap signals={sigRows} onOpen={openFromMap} />
 
-            <Show when={segment() !== "unrelated"} fallback={
-              <table>
+            <div class="sig-unrel">
+              <button type="button" class="sig-unrel-btn" aria-expanded={unrelOpen()} onClick={() => setUnrelOpen(!unrelOpen())}
+                title="가격은 급등했지만 레딧 언급은 늘지 않은 종목">
+                {unrelOpen() ? "▾" : "▸"} 레딧 밖 급등 <span class="cnt">{sigUnrelated().length}</span>
+              </button>
+              <Show when={unrelOpen()}>
+              <div class="scroller">
+              <table class="sig-table">
                 <thead><tr>
-                  <th class="left">종목</th><th>당일</th><th>5일</th><th>언급</th><th>출처</th><th>숏 비중</th><th>현재가</th>
+                  <th class="left">종목</th><th>현재가</th><th>당일</th><th>5일</th><th>언급</th><th>출처</th><th>숏 비중</th>
                 </tr></thead>
                 <tbody>
                   <Show when={sigUnrelated().length} fallback={
@@ -1273,43 +1204,20 @@ export default function Dashboard() {
                       <tr tabindex="0" onClick={() => openDetail(u.ticker, u.name ?? undefined)}
                         onKeyDown={(e) => { if (e.key === "Enter") openDetail(u.ticker, u.name ?? undefined); }}>
                         <td class="left"><span class="tk">{u.ticker}</span><br /><span class="name">{u.name || ""}</span></td>
+                        <td><PriceCell price={u.price} session={u.price_session} /></td>
                         <td><span class={pctClass(u.p1)} title={p1Title(u.market_state, u.p1_overnight)}>{fmtPct(u.p1)}</span><OvernightTag on={u.p1_overnight} /></td>
                         <td><span class={pctClass(u.p5)}>{fmtPct(u.p5)}</span></td>
                         <td class="dim">{u.mentions}</td>
                         <td class="dim">{u.source === "screener" ? "스크리너" : "감시"}</td>
                         <td>{u.short_vol_pct != null ? <span class="dim">{u.short_vol_pct.toFixed(0)}%</span> : <span class="dim">-</span>}</td>
-                        <td><PriceCell price={u.price} session={u.price_session} /></td>
                       </tr>
                     )}</For>
                   </Show>
                 </tbody>
               </table>
-            }>
-              <table class="sig-table">
-                <thead><tr>
-                  <th>단계</th><th class="left">종목</th>
-                  <th title={`현재 24시간 언급 · 평소(${baselineLabel()}, 임시면 전일) · 배수`}>언급</th>
-                  <th>순위변동</th><th>당일</th><th>5일</th><th class="left">첫 포착</th>
-                  <th class="left">뉴스</th><th>숏 비중</th>
-                </tr></thead>
-                <tbody>
-                  <Show when={sigMain().length || sigWatch().length} fallback={
-                    <tr><td class="empty" colspan="9">{sigErr() || (sigLoading() ? "불러오는 중…" : "평소 대비 급증한 종목이 없습니다")}</td></tr>
-                  }>
-                    <For each={sigMain()}>{(r) => <SignalTr r={r} />}</For>
-                    <Show when={sigWatch().length}>
-                      <tr class="sig-group" tabindex="0" onClick={() => setWatchOpen(!watchOpen())}
-                        onKeyDown={(e) => { if (e.key === "Enter") setWatchOpen(!watchOpen()); }}>
-                        <td colspan="9" class="left">{watchOpen() ? "▾" : "▸"} 언급 적음 (관찰) {sigWatch().length}개</td>
-                      </tr>
-                      <Show when={watchOpen()}>
-                        <For each={sigWatch()}>{(r) => <SignalTr r={r} />}</For>
-                      </Show>
-                    </Show>
-                  </Show>
-                </tbody>
-              </table>
-            </Show>
+              </div>
+              </Show>
+            </div>
           </div>
           </Show>
         </Show>
