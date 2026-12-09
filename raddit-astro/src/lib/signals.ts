@@ -517,7 +517,7 @@ function ringM1h(ticker: string, nowSec: number): number | null {
 }
 
 /** 기준선 원천 — RADDIT_HISTORY_DB_PATH(읽기 전용, D11: dev 가 prod 이력을 읽을 때) 또는 자기 DB. */
-function historyDb(): DatabaseSync | null {
+export function historyDb(): DatabaseSync | null {
   const path = process.env.RADDIT_HISTORY_DB_PATH?.trim();
   return path ? openReadOnly(path) : getDb();
 }
