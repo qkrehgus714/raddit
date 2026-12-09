@@ -4,7 +4,7 @@ import { createSignal, createEffect, onMount, onCleanup, createMemo, Show, For }
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, createSeriesMarkers } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams, TickMarkFormatter, ISeriesMarkersPluginApi, SeriesMarker } from "lightweight-charts";
 import { computeDivergences } from "../lib/indicators";
-import { alignMentions, signalDetailRange, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
+import { alignMentions, signalDetailRange, toLineData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
 import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBands";
 import { fmtPrice, fmtVol, SESSION_TAG, STAGE_NAME, type PriceSession } from "../lib/format";
 import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
@@ -189,7 +189,12 @@ export default function Dashboard() {
   const [mentionNote, setMentionNote] = createSignal("");
   /** 서버 언급 이력 첫 시각 — 신호 탭에서 연 상세의 기본 범위를 정한다 */
   let mentionSince: number | null = null;
-  let mentionData: { ticker: string; data: MentionSeriesData & { since: number | null } } | null = null;
+  /** 받은 언급 이력. err=true 는 조회 실패 — 정상적인 빈 이력("이력 없는 종목")과 구분한다 */
+  let mentionData: { ticker: string; data: MentionSeriesData & { since: number | null } | null; err: boolean; at: number } | null = null;
+  /** 신호 탭에서 자동으로 고른 범위인 종목 — 이력 길이를 받은 뒤 보정한다. 사용자가 범위를 누르면 비운다. */
+  let autoRangeTicker: string | null = null;
+  /** 열린 상세에서 언급 이력을 다시 받는 주기 — 서버 캐시(300초)와 맞춘다 */
+  const MENTION_REFRESH_MS = 300_000;
   let mentionByTime = new Map<number, OverlayPoint>();
   let mentionSeq = 0;
   const [bidAskPct, setBidAskPct] = createSignal<number | null>(null);
@@ -662,20 +667,21 @@ export default function Dashboard() {
   function drawMentions() {
     if (!chart || !menMSeries) return;
     const data = lastChartData;
-    const md = mentionData && mentionData.ticker === dlgTicker() ? mentionData.data : null;
+    const mine = mentionData && mentionData.ticker === dlgTicker() ? mentionData : null;
+    const md = mine?.data ?? null;
     clearMentions();
     if (!showMention()) { setMentionNote(""); return; }
-    if (!md) { setMentionNote(mentionData === null ? "" : "레딧 언급 이력을 불러오지 못했습니다"); return; }
+    if (mine?.err) { setMentionNote("레딧 언급 이력을 불러오지 못했습니다"); return; }
+    if (!md) { setMentionNote(""); return; }
     if (!md.t.length || md.m.every(v => v == null)) { setMentionNote("저장된 레딧 언급 이력이 없는 종목입니다"); return; }
     if (!data?.points?.length) { setMentionNote(""); return; }
     const pts = alignMentions(md, data.points.map((p: any) => p.t as number), data.range);
     const vals = pts.filter((p): p is OverlayPoint => "m" in p);
     const since = md.since != null ? new Intl.DateTimeFormat("ko-KR", { timeZone: KST_TZ, month: "numeric", day: "numeric" }).format(new Date(md.since * 1000)) : "";
     if (!vals.length) { setMentionNote(`이 구간에는 레딧 언급 이력이 없습니다 (이력 ${since}부터)`); return; }
-    const line = (f: (p: OverlayPoint) => number | null) => pts.map(p => {
-      const v = "m" in p ? f(p) : null;
-      return v == null ? { time: p.time as UTCTimestamp } : { time: p.time as UTCTimestamp, value: v };
-    });
+    // 공백 칸은 lightweight-charts 가 앞뒤를 이어 버리므로 toLineData 가 공백 앞 점을 투명하게 해 끊는다
+    const line = (f: (p: OverlayPoint) => number | null) =>
+      toLineData(pts, f).map(d => ({ ...d, time: d.time as UTCTimestamp }));
     menMSeries.setData(line(p => p.m));
     menBSeries!.setData(line(p => p.b));
     menKSeries!.setData(line(p => p.k));
@@ -687,21 +693,28 @@ export default function Dashboard() {
       ? `언급 이력은 ${since}부터라 이 범위에선 ${vals.length}봉뿐입니다 — 5분봉에서 잘 보입니다` : `이력 ${since}부터`);
   }
 
+  /** 언급 이력 조회. 같은 종목을 다시 받을 때(주기 갱신)는 받는 동안 기존 선을 그대로 둔다. */
   async function loadMentions(ticker: string) {
     const seq = ++mentionSeq;
-    mentionData = null;
+    if (mentionData?.ticker !== ticker) mentionData = null;
     try {
       const res = await fetch(`/api/mention-series?ticker=${encodeURIComponent(ticker)}`);
       const d = await res.json();
       if (seq !== mentionSeq) return;
       if (!res.ok) throw new Error(d.error || res.status);
-      mentionData = { ticker, data: d };
+      mentionData = { ticker, data: d, err: false, at: Date.now() };
       if (d.since != null) mentionSince = d.since;
     } catch {
       if (seq !== mentionSeq) return;
-      mentionData = { ticker, data: { t: [], m: [], b: [], K: 2, since: null } };
-      setMentionNote("레딧 언급 이력을 불러오지 못했습니다");
-      return;
+      // 갱신 실패면 받아 둔 이력을 그대로 쓴다. 처음부터 실패한 경우만 오류로 표시
+      if (mentionData?.ticker === ticker && mentionData.data) { mentionData.at = Date.now(); return; }
+      mentionData = { ticker, data: null, err: true, at: Date.now() };
+    }
+    // 신호 탭에서 자동으로 고른 범위를 실제 이력 길이로 보정 (사용자가 범위를 고르지 않았을 때만)
+    if (autoRangeTicker === ticker && dlgTicker() === ticker) {
+      autoRangeTicker = null;
+      const want = signalDetailRange(mentionSince, Date.now() / 1000);
+      if (want !== dlgRange()) { setDlgRange(want); loadDetail(); return; }
     }
     drawMentions();
   }
@@ -720,14 +733,16 @@ export default function Dashboard() {
       : "이 시각 레딧 언급 상위 목록에 없는 종목";
     openDetail(p.ticker, (row?.name ?? inf?.name) ?? undefined,
       { reddit, price: row?.price ?? null, session: row?.price_session ?? null, regular: row?.regular_price ?? null },
-      signalDetailRange(mentionSince, Date.now() / 1000));
+      signalDetailRange(mentionSince, Date.now() / 1000), true);
   };
   /** 장외가 표시: 상세 차트의 현재가는 정규장 가격이라, 신호의 장외가를 따로 밝힌다. */
   const [dlgExtPrice, setDlgExtPrice] = createSignal("");
 
-  function openDetail(ticker: string, fallbackName?: string, ctx?: DetailCtx, range = "day") {
+  /** autoRange: 범위를 언급 이력 길이로 고른 경우(신호 탭) — 이력 길이를 받은 뒤 한 번 보정한다 */
+  function openDetail(ticker: string, fallbackName?: string, ctx?: DetailCtx, range = "day", autoRange = false) {
     const d = rows().find(r => r.ticker === ticker) || null;
     setDlgTicker(ticker); setDlgRange(range);
+    autoRangeTicker = autoRange ? ticker : null;
     setDlgName((d && d.name) || fallbackName || "");
     setDlgPrice(d && d.price != null ? fmtPrice(d.price) : "");
     setDlgChgHtml(d && d.chg != null
@@ -761,7 +776,7 @@ export default function Dashboard() {
   }
 
   function closeDetail() {
-    setDlgTicker(""); dlgSeq++; mentionSeq++; mentionData = null;
+    setDlgTicker(""); dlgSeq++; mentionSeq++; mentionData = null; autoRangeTicker = null;
     clearTimeout(dlgTimer!); dlgTimer = null;
     lastChartData = null;
     hideTip();
@@ -788,6 +803,8 @@ export default function Dashboard() {
         }
       }
       drawChart(data);
+      // 열린 상세(5분봉 60초 갱신 등)에서도 새 정시 스냅샷을 반영 — 서버 캐시 주기마다 다시 받는다
+      if (mentionData?.ticker === ticker && Date.now() - mentionData.at > MENTION_REFRESH_MS) loadMentions(ticker);
       renderAnalysis(data.analysis || {});
       setBidAskPct(data.buy_ratio_pct ?? null);
       setDlgStatus(`${data.generated_at} 갱신 · ${data.exchange || ""} ${data.currency || ""}` + (range === "min" ? " · 60초마다 자동 갱신" : ""));
@@ -1352,7 +1369,7 @@ export default function Dashboard() {
           </div>
           <div class="range-tabs">
             <For each={RANGES}>{([v, l]) => (
-              <button class={dlgRange() === v ? "active" : ""} onClick={() => { setDlgRange(v); loadDetail(); }}>{l}</button>
+              <button class={dlgRange() === v ? "active" : ""} onClick={() => { autoRangeTicker = null; setDlgRange(v); loadDetail(); }}>{l}</button>
             )}</For>
             <button class={"div-toggle" + (showDiv() ? " active" : "")} onClick={() => { setShowDiv((v) => !v); if (lastChartData) drawChart(lastChartData); }}>다이버전스</button>
             <button class={"div-toggle" + (showMention() ? " active" : "")} aria-pressed={showMention()} onClick={() => { setShowMention((v) => !v); drawMentions(); }}>레딧 언급</button>

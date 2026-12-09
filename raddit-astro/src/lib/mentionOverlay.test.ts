@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignMentions, signalDetailRange, k3Of, type MentionSeriesData } from "./mentionOverlay";
+import { alignMentions, signalDetailRange, k3Of, toLineData, type MentionSeriesData } from "./mentionOverlay";
 
 const H = 3600, D = 86_400;
 const T0 = Date.UTC(2026, 11, 4, 0, 0, 0) / 1000;
@@ -129,5 +129,29 @@ describe("signalDetailRange", () => {
   });
   it("이력이 14일 이상 쌓이면 일봉", () => {
     expect(signalDetailRange(now - 14 * D, now)).toBe("day");
+  });
+});
+
+describe("toLineData", () => {
+  // lightweight-charts 는 값 없는 칸을 건너뛰고 앞뒤 점을 잇는다(v5.3 walkLine).
+  // 선분 (i−1 → i) 은 점 i−1 의 색으로 그려지므로, 공백 바로 앞 점을 투명하게 해 끊는다.
+  const T = (n: number) => T0 + n * D;
+  it("공백 없으면 색 지정 없이 값만", () => {
+    const pts = [{ time: T(0), m: 1, b: 2, k: 3 }, { time: T(1), m: 4, b: 2, k: 3 }];
+    expect(toLineData(pts, p => p.m)).toEqual([{ time: T(0), value: 1 }, { time: T(1), value: 4 }]);
+  });
+  it("공백 앞 점은 투명 — 공백을 건너는 선분이 보이지 않게", () => {
+    const pts = [{ time: T(0), m: 5, b: 2, k: 10 }, { time: T(1) }, { time: T(2), m: 8, b: 2, k: 10 }];
+    expect(toLineData(pts, p => p.m)).toEqual([
+      { time: T(0), value: 5, color: "transparent" },
+      { time: T(2), value: 8 },
+    ]);
+  });
+  it("값이 null 인 점(평소 없음)도 공백으로 본다", () => {
+    const pts = [{ time: T(0), m: 5, b: 2, k: 10 }, { time: T(1), m: 6, b: null, k: null }, { time: T(2), m: 8, b: 3, k: 13 }];
+    expect(toLineData(pts, p => p.b)).toEqual([
+      { time: T(0), value: 2, color: "transparent" },
+      { time: T(2), value: 3 },
+    ]);
   });
 });

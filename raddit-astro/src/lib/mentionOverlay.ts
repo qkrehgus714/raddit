@@ -85,3 +85,23 @@ export const OVERLAY_LONG_DAYS = 14;
 export function signalDetailRange(since: number | null, nowSec: number): "min" | "day" {
   return since != null && nowSec - since >= OVERLAY_LONG_DAYS * 86_400 ? "day" : "min";
 }
+
+/**
+ * 정렬 결과 → LineSeries 데이터. lightweight-charts(v5.3)는 값 없는 칸(whitespace)을 건너뛰고
+ * 앞뒤 점을 그대로 잇는다. 선분 (i−1 → i) 은 점 i−1 의 색으로 그려지므로, 공백 바로 앞 점을
+ * 투명하게 해 공백을 건너는 선분을 지운다. f 가 null 을 내는 점(평소 없음)도 공백으로 본다.
+ */
+export function toLineData(
+  pts: Array<OverlayPoint | OverlayGap>, f: (p: OverlayPoint) => number | null,
+): Array<{ time: number; value: number; color?: string }> {
+  const out: Array<{ time: number; value: number; color?: string }> = [];
+  let gapAfterLast = false;
+  for (const p of pts) {
+    const v = "m" in p ? f(p) : null;
+    if (v == null) { gapAfterLast = true; continue; }
+    if (gapAfterLast && out.length) out[out.length - 1].color = "transparent";
+    gapAfterLast = false;
+    out.push({ time: p.time, value: v });
+  }
+  return out;
+}
