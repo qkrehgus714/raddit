@@ -90,10 +90,10 @@ export default function Dashboard() {
   const [version, setVersion] = createSignal("v0.1.0");
   const [starCount, setStarCount] = createSignal<number | null>(null);
   // 보기 모드 (목록/스크리너) — localStorage 에 저장
-  // 보기 모드 (목록/스크리너) — localStorage 저장. SSR/hydration 일치를 위해
-  // 초기값은 'list' 고정, onMount 에서 localStorage 를 읽어 grid 로 전환.
+  // 보기 모드 — localStorage 저장. SSR/hydration 일치를 위해 초기값은 첫 화면인
+  // 'signals' 고정(시안 4, #191), onMount 에서 localStorage 를 읽어 저장된 보기로 전환.
   type ViewMode = "list" | "grid" | "signals";
-  const [viewMode, setViewMode] = createSignal<ViewMode>("list");
+  const [viewMode, setViewMode] = createSignal<ViewMode>("signals");
   const switchView = (m: ViewMode) => { setViewMode(m); try { localStorage.setItem("raddit-view", m); } catch {} };
 
   // 📡 신호 뷰 (#128) — 레딧 언급 급증 × 가격 단계. 기존 ⚡ 급등·🔥 Hype 탭을 합쳤다(D12).
@@ -175,6 +175,8 @@ export default function Dashboard() {
   const [dlgPrice, setDlgPrice] = createSignal("");
   const [dlgChgHtml, setDlgChgHtml] = createSignal("");
   const [dlgRedditInfo, setDlgRedditInfo] = createSignal("");
+  /** 지도에서 연 상세의 평소 대비 배수 — 패널 머리에 크게 보인다. 목록에서 열면 null */
+  const [dlgRatio, setDlgRatio] = createSignal<number | null>(null);
   const [dlgRange, setDlgRange] = createSignal("day");
   const [dlgStatus, setDlgStatus] = createSignal("");
   const [dlgSummary, setDlgSummary] = createSignal("");
@@ -760,7 +762,7 @@ export default function Dashboard() {
 
   // ── 상세 모달 ──
   /** 신호에서 연 상세가 보일 레딧·가격 문맥 — 목록 탭($5 필터)에 없는 종목도 있다. */
-  interface DetailCtx { reddit: string; price: number | null; session: PriceSession | null; regular: number | null; }
+  interface DetailCtx { reddit: string; price: number | null; session: PriceSession | null; regular: number | null; ratio?: number | null; }
   /**
    * 지도에서 연 상세 — 언급 숫자는 지도와 같은 시각(정시 이력)으로 맞추고, 단계·가격은 신호 행에서.
    * 신호 행(90초 갱신)의 언급을 쓰면 지도에서 본 숫자와 어긋나 보인다.
@@ -771,7 +773,7 @@ export default function Dashboard() {
       ? `레딧 24시간(${p.at}): 언급 ${p.m}회 · 평소 ${p.b.toFixed(1)}회 · ×${p.ratio.toFixed(1)}${p.rank != null ? ` · 레딧 ${p.rank}위` : ""}${row ? (p.now ? ` · ${STAGE_NAME[row.stage]}` : ` (현재 단계: ${STAGE_NAME[row.stage]})`) : ""}`
       : "이 시각 레딧 언급 상위 목록에 없는 종목";
     openDetail(p.ticker, (row?.name ?? inf?.name) ?? undefined,
-      { reddit, price: row?.price ?? null, session: row?.price_session ?? null, regular: row?.regular_price ?? null },
+      { reddit, price: row?.price ?? null, session: row?.price_session ?? null, regular: row?.regular_price ?? null, ratio: p.ratio },
       signalDetailRange(mentionSince, Date.now() / 1000), true);
   };
   /** 장외가 표시: 상세 차트의 현재가는 정규장 가격이라, 신호의 장외가를 따로 밝힌다. */
@@ -789,6 +791,7 @@ export default function Dashboard() {
       : "");
     setDlgExtPrice(ctx && ctx.price != null && ctx.session && ctx.session !== "regular"
       ? `${SESSION_TAG[ctx.session]} ${fmtPrice(ctx.price)} (참고)` : "");
+    setDlgRatio(ctx?.ratio ?? null);
     if (ctx) {
       setDlgRedditInfo(ctx.reddit);
       if (!d && ctx.regular != null) setDlgPrice(fmtPrice(ctx.regular));
@@ -802,6 +805,8 @@ export default function Dashboard() {
     setBidAskPct(null);
     setDlgOpen(true);
     document.body.classList.add("modal-open");
+    // 패널은 자기 안에서 스크롤한다 — 다른 종목을 열면 맨 위부터
+    document.querySelector(".dlg")?.scrollTo(0, 0);
     clearChart();
     setMentionNote("");
     loadDetail();
@@ -1064,7 +1069,7 @@ export default function Dashboard() {
   onMount(() => {
     try {
       const saved = localStorage.getItem("raddit-view");
-      if (saved === "grid" || saved === "signals") setViewMode(saved);
+      if (saved === "grid" || saved === "signals" || saved === "list") setViewMode(saved);
       // 예전 ⚡ 급등·🔥 Hype 탭 저장값은 신호 탭으로 옮긴다 (#128, D12)
       else if (saved === "alerts" || saved === "hype") switchView("signals");
     } catch {}
@@ -1103,19 +1108,56 @@ export default function Dashboard() {
   // ── 렌더 ──
   return (
     <>
-      <header>
-        <h1><span class="live-dot" classList={{ loading: loading() }}></span>{marketVal() === "crypto" ? "레딧 크립토 워치보드" : "레딧 페니주식 워치보드"}</h1>
+      {/* 48px 단일 헤더 — 브랜드 · 탭 · 검색 · 기준 시각 (시안 4, #191) */}
+      <header class="topbar">
+        <h1 class="brand"><span class="live-dot" classList={{ loading: loading() }}></span>raddit<i aria-hidden="true">·</i>
+          <small>{marketVal() === "crypto" ? "레딧 크립토 워치보드" : "레딧 페니주식 워치보드"}</small></h1>
         <span class="ver-badge" role="button" tabindex="0"
           onClick={openChangelog}
           onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChangelog(); } }}
           title="변경이력 보기">{version()}</span>
-        <span class="meta">{snapshot()}</span>
+        <div class="view-toggle tabs" role="group" aria-label="보기 모드">
+          <button type="button" class={viewMode() === "signals" ? "active" : ""} aria-pressed={viewMode() === "signals"} onClick={() => switchView("signals")}>신호</button>
+          <button type="button" class={viewMode() === "list" ? "active" : ""} aria-pressed={viewMode() === "list"} onClick={() => switchView("list")}>언급 순위</button>
+          <button type="button" class={viewMode() === "grid" ? "active" : ""} aria-pressed={viewMode() === "grid"} onClick={() => switchView("grid")}>스크리너</button>
+        </div>
+        <div class="search">
+          <input
+            placeholder="티커·종목명 검색 (예: TSLA, tesla)"
+            autocomplete="off" spellcheck="false" aria-label="종목 검색"
+            value={searchInput()}
+            onInput={onSearchInput}
+            onKeyDown={onSearchKeydown}
+          />
+          <Show when={searchDrop()}>
+            <div class="search-drop">
+              <Show when={!searchItems().length && searchEmpty()} fallback={
+                <For each={searchItems()}>{(item) => (
+                  <button type="button" onClick={() => pickSearch(item.ticker, item.name || "")}>
+                    <span class="tk">{item.ticker}</span>
+                    <span class="name">{item.name || ""}</span>
+                    <span class="exch">{item.exchange || ""}</span>
+                  </button>
+                )}</For>
+              }>
+                <div class="empty">{searchEmpty()}</div>
+              </Show>
+            </div>
+          </Show>
+        </div>
+        <span class="sess meta">
+          <Show when={viewMode() === "signals" && sigSession()} fallback={snapshot()}>
+            <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span>
+          </Show>
+        </span>
         <a class="gh-badge" href="https://github.com/qkrehgus714/raddit" target="_blank" rel="noopener noreferrer" title="GitHub에서 보기">
           <svg class="gh-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
           <Show when={starCount() != null}><span class="gh-stars">★ {starCount()}</span></Show>
         </a>
       </header>
 
+      {/* 필터 바 — 목록·스크리너용. 신호 탭은 서버가 정한 주식 신호라 필터가 없다 */}
+      <Show when={viewMode() !== "signals"}>
       <div class="controls">
         <button type="button" class="market-toggle" onClick={toggleMarket} disabled={loading()}>
           {marketVal() === "stocks" ? "🪙 크립토로 보기" : "📈 주식으로 보기"}
@@ -1162,37 +1204,9 @@ export default function Dashboard() {
           </select>
         </label>
         <button class="refresh" id="btn-refresh" disabled={loading()} onClick={load}>새로고침</button>
-        <div class="view-toggle" role="group" aria-label="보기 모드">
-          <button type="button" class={viewMode() === "list" ? "active" : ""} onClick={() => switchView("list")}>목록</button>
-          <button type="button" class={viewMode() === "grid" ? "active" : ""} onClick={() => switchView("grid")}>스크리너</button>
-          <button type="button" class={viewMode() === "signals" ? "active" : ""} onClick={() => switchView("signals")}>신호</button>
-        </div>
-        <div class="search">
-          <input
-            placeholder="티커·종목명 검색 (예: TSLA, tesla)"
-            autocomplete="off" spellcheck="false" aria-label="종목 검색"
-            value={searchInput()}
-            onInput={onSearchInput}
-            onKeyDown={onSearchKeydown}
-          />
-          <Show when={searchDrop()}>
-            <div class="search-drop">
-              <Show when={!searchItems().length && searchEmpty()} fallback={
-                <For each={searchItems()}>{(item) => (
-                  <button type="button" onClick={() => pickSearch(item.ticker, item.name || "")}>
-                    <span class="tk">{item.ticker}</span>
-                    <span class="name">{item.name || ""}</span>
-                    <span class="exch">{item.exchange || ""}</span>
-                  </button>
-                )}</For>
-              }>
-                <div class="empty">{searchEmpty()}</div>
-              </Show>
-            </div>
-          </Show>
-        </div>
         <span class="status" classList={{ error: statusError() }}>{status()}</span>
       </div>
+      </Show>
 
       {/* 타일 — 목록·스크리너용 숫자라 신호 탭에서는 숨긴다 (#174) */}
       <Show when={viewMode() !== "signals"}>
@@ -1236,15 +1250,15 @@ export default function Dashboard() {
       </Show>
 
       {/* 랭킹 테이블 */}
-      <div class="board">
-        <div class="board-head">
+      <div class="board" classList={{ "board-sig": viewMode() === "signals" }}>
+        <div class="board-head" hidden={viewMode() === "signals"}>
           <h2>{boardTitle()}</h2>
-          <span class="hint">{viewMode() === "list" ? "열 제목 클릭 → 정렬 · 행 클릭 → 실시간 차트와 분석"
+          <span class="hint">{viewMode() === "list" ? "열 제목·정렬 → 순서 바꾸기 · 행 클릭 → 실시간 차트와 분석"
             : viewMode() === "grid" ? "카드 클릭 → 실시간 차트와 분석"
             : "점·종목 클릭 → 72시간 언급과 가격(참고)"}</span>
         </div>
         <Show when={viewMode() === "list"}>
-        <div class="scroller">
+        <div class="scroller list-scroller">
           <table class="list-table">
             <thead><tr>
               <For each={COLS}>{(c) => (
@@ -1302,6 +1316,38 @@ export default function Dashboard() {
             </tbody>
           </table>
         </div>
+        {/* 375px 언급 순위 — 표 열을 숨기는 대신 같은 값을 카드로 (시안 4) */}
+        <div class="mob-sort">
+          <label>정렬
+            <select value={sortKey()} onChange={(e) => { setSortKey(e.currentTarget.value); setSortDir(-1); }}>
+              <For each={COLS}>{(c) => <option value={c.key}>{c.label}</option>}</For>
+            </select>
+          </label>
+          <button type="button" onClick={() => setSortDir(-sortDir())} aria-label={sortDir() === -1 ? "내림차순 — 눌러서 오름차순" : "오름차순 — 눌러서 내림차순"}>{sortDir() === -1 ? "▾ 내림" : "▴ 오름"}</button>
+        </div>
+        <ul class="mob-rank-cards">
+          <Show when={sortedRows().length} fallback={<li class="post-empty">조건에 맞는 종목이 없습니다</li>}>
+            <For each={sortedRows()}>{(d: Row) => {
+              const mv = rankMove(d);
+              const delta = d.mentions_24h_ago != null
+                ? (d.mentions - d.mentions_24h_ago >= 0 ? "+" : "") + (d.mentions - d.mentions_24h_ago)
+                : "신규";
+              return (
+                <li>
+                  <button type="button" class="mrc" onClick={() => openDetail(d.ticker)}>
+                    <span class="l1"><span class="rk">{d.rank}</span><span class="tk">{d.ticker}</span><span class="nm">{d.name || ""}</span></span>
+                    <span class="r1">언급 {d.mentions} <span class="mdelta">{delta}</span></span>
+                    <span class="l2">{d.price != null ? "$" + d.price.toFixed(2) : "-"}
+                      <Show when={d.chg != null}><span class={pctClass(d.chg)}>{(d.chg > 0 ? "+" : "") + d.chg.toFixed(1)}%</span></Show></span>
+                    <span class="r2"><span class={`pill ${mv.cls === "new" ? "new" : "mv"}`} title="24시간 전 대비 순위변동">{mv.txt}</span></span>
+                    <span class="l3"><span>업보트 {d.upvotes}</span><span>거래량 {fmtVol(d.vol)}</span>
+                      <Show when={d.bidAskPct != null}><span class="bidask-mini" title={(d.bidAskTotal ?? 0) < 100 ? "호가잔량 얕음 — 참고용" : ""}>호가 매수 {d.bidAskPct!.toFixed(0)}%</span></Show></span>
+                  </button>
+                </li>
+              );
+            }}</For>
+          </Show>
+        </ul>
         </Show>
         <Show when={viewMode() === "grid"}>
           <div class="screener-grid">
@@ -1331,13 +1377,14 @@ export default function Dashboard() {
         </Show>
         <Show when={viewMode() === "signals"}>
           <Show when={marketVal() === "stocks"} fallback={
-            <div class="scroller"><table><tbody><tr><td class="empty">신호는 주식만 지원합니다</td></tr></tbody></table></div>
+            <div class="sig-crypto"><p>신호는 주식만 지원합니다</p>
+              <button type="button" class="refresh" onClick={toggleMarket} disabled={loading()}>📈 주식으로 보기</button></div>
           }>
           <div class="sig-wrap">
-            <p class="sig-note">레딧 언급이 평소보다 급증한 종목입니다. 과거 데이터상 가격 예측력은 확인되지 않았습니다.
-              {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span></> : null}</p>
             <SignalMap signals={sigRows} onOpen={openFromMap}
               sigNote={() => (sigErr() ? "신호 조회 실패" : sigLoading() && !sigRows().length ? "신호 불러오는 중" : "")} />
+            <p class="sig-note">레딧 언급이 평소보다 급증한 종목입니다. 과거 데이터상 가격 예측력은 확인되지 않았습니다.
+              {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span></> : null}</p>
 
             <div class="sig-unrel">
               <button type="button" class="sig-unrel-btn" aria-expanded={unrelOpen()} onClick={() => setUnrelOpen(!unrelOpen())}
@@ -1388,15 +1435,21 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* 상세 모달 */}
+      {/* 상세 패널 — 데스크톱은 오른쪽 패널, 375px 은 하단 시트 (시안 4, #191) */}
       <div class="overlay" classList={{ open: dlgOpen() }} onClick={(e) => { if (e.target === e.currentTarget) closeDetail(); }}>
         <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-ticker-text">
           <div class="dlg-head">
-            <div>
-              <div class="dlg-title">
-                <span class="tk" id="dlg-ticker-text">{dlgTicker()}</span>
-                <span class="name">{dlgName()}</span>
-              </div>
+            <div class="dlg-title">
+              <span class="tk" id="dlg-ticker-text">{dlgTicker()}</span>
+              <span class="name">{dlgName()}</span>
+            </div>
+            <button class="dlg-close" aria-label="닫기" onClick={closeDetail}>✕</button>
+          </div>
+          <div class="dp-hero">
+            <Show when={dlgRatio() != null}>
+              <div class="bigx" title="지금 레딧 언급 ÷ 평소">×{dlgRatio()!.toFixed(1)}</div>
+            </Show>
+            <div class="dp-hero-sub">
               <div class="dlg-price">
                 <span class="now">{dlgPrice()}</span>
                 <span innerHTML={dlgChgHtml()}></span>
@@ -1404,12 +1457,12 @@ export default function Dashboard() {
               </div>
               <div class="meta">{dlgRedditInfo()}</div>
             </div>
-            <button class="dlg-close" aria-label="닫기" onClick={closeDetail}>✕</button>
           </div>
           <div class="range-tabs">
             <For each={RANGES}>{([v, l]) => (
               <button class={dlgRange() === v ? "active" : ""} onClick={() => { autoRangeTicker = null; setDlgRange(v); loadDetail(); }}>{l}</button>
             )}</For>
+            <span class="range-sep" aria-hidden="true"></span>
             <button class={"div-toggle" + (showDiv() ? " active" : "")} onClick={() => { setShowDiv((v) => !v); if (lastChartData) drawChart(lastChartData); }}>다이버전스</button>
             <button class={"div-toggle" + (showMention() ? " active" : "")} aria-pressed={showMention()} onClick={() => { setShowMention((v) => !v); drawMentions(); }}>레딧 언급</button>
           </div>
@@ -1437,6 +1490,29 @@ export default function Dashboard() {
               <div class="bidask-label">호가 잔량 매수 {bidAskPct()!.toFixed(0)}% · 매도 {(100 - bidAskPct()!).toFixed(0)}%</div>
             </div>
           </Show>
+          <div class="dlg-status">{dlgStatus()}</div>
+          <h3 class="dlg-sub">관련 뉴스</h3>
+          <ul class="post-list">
+            <Show when={newsPosts().length} fallback={<li class="post-empty">{newsEmpty()}</li>}>
+              <For each={newsPosts()}>{(p) => (
+                <li>
+                  <a href={p.url || "#"} target="_blank" rel="noopener noreferrer">{p.title || "(제목 없음)"}</a>
+                  <span class="post-meta">{[p.publisher, timeAgo(p.ts || null)].filter(Boolean).join(" · ")}</span>
+                </li>
+              )}</For>
+            </Show>
+          </ul>
+          <h3 class="dlg-sub">레딧 게시물 (최근 1개월)</h3>
+          <ul class="post-list">
+            <Show when={redditPosts().length} fallback={<li class="post-empty">{redditEmpty()}</li>}>
+              <For each={redditPosts()}>{(p) => (
+                <li>
+                  <a href={p.url || "#"} target="_blank" rel="noopener noreferrer">{p.title || "(제목 없음)"}</a>
+                  <span class="post-meta">{["r/" + (p.subreddit || "").replace(/^r\//, ""), timeAgo(p.ts)].filter(Boolean).join(" · ")}</span>
+                </li>
+              )}</For>
+            </Show>
+          </ul>
           <Show when={stEnabled() && stSent()} fallback={<Show when={stEnabled() && stEmpty()}><p class="dlg-status">{stEmpty()}</p></Show>}>
             <h3 class="dlg-sub">StockTwits 여론 <Show when={stSent()!.tagged > 0}><span class="sent-note">{stSent()!.bullish_pct!.toFixed(0)}% 매수 · {(100 - stSent()!.bullish_pct!).toFixed(0)}% 매도 (태그 {stSent()!.tagged}건)</span></Show></h3>
             <Show when={(stSent()!.tagged ?? 0) > 0}>
@@ -1453,24 +1529,27 @@ export default function Dashboard() {
               </ul>
             </Show>
           </Show>
-          <div class="dlg-status">{dlgStatus()}</div>
-          <h3 class="dlg-sub">기술적 분석</h3>
-          <p class="dlg-summary">{dlgSummary()}</p>
-          <div class="ind-grid">
-            <For each={dlgIndicators()}>{([label, value]) => (
-              <div class="ind"><div class="label">{label}</div><div class="value">{value}</div></div>
-            )}</For>
-          </div>
-          <ul class="sig-list">
-            <For each={dlgSignals()}>{(s) => (
-              <li>
-                <span class={`pill ${s.tone === "up" ? "up" : s.tone === "down" ? "down" : "flat"}`}>{s.label}</span>
-                <span>{s.text}</span>
-              </li>
-            )}</For>
-          </ul>
+          {/* 보조 정보 — 지우지 않고 접어 둔다. 요약 한 줄은 접힌 채로도 보인다 */}
+          <details class="dp-more">
+            <summary><span class="dp-more-t">기술적 분석</span><span class="dp-more-s">{dlgSummary()}</span></summary>
+            <p class="dlg-summary">{dlgSummary()}</p>
+            <div class="ind-grid">
+              <For each={dlgIndicators()}>{([label, value]) => (
+                <div class="ind"><div class="label">{label}</div><div class="value">{value}</div></div>
+              )}</For>
+            </div>
+            <ul class="sig-list">
+              <For each={dlgSignals()}>{(s) => (
+                <li>
+                  <span class={`pill ${s.tone === "up" ? "up" : s.tone === "down" ? "down" : "flat"}`}>{s.label}</span>
+                  <span>{s.text}</span>
+                </li>
+              )}</For>
+            </ul>
+          </details>
           <Show when={!isCryptoTicker(dlgTicker())}>
-          <h3 class="dlg-sub">공매도 <span class="dlg-note">잔고: 격주 보고(~2주 지연) · 비중: 전일</span></h3>
+          <details class="dp-more">
+            <summary><span class="dp-more-t">공매도</span><span class="dp-more-s">잔고: 격주 보고(~2주 지연) · 비중: 전일</span></summary>
           <Show when={shortLoading()}><p class="dlg-status">공매도 데이터 불러오는 중…</p></Show>
           <Show when={!shortLoading() && shortD()}>
             <Show when={shortD()!.interest || shortD()!.daily}
@@ -1498,30 +1577,9 @@ export default function Dashboard() {
               </div>
             </Show>
           </Show>
-          </Show>
-          <h3 class="dlg-sub">레딧 게시물 (최근 1개월)</h3>
-          <ul class="post-list">
-            <Show when={redditPosts().length} fallback={<li class="post-empty">{redditEmpty()}</li>}>
-              <For each={redditPosts()}>{(p) => (
-                <li>
-                  <a href={p.url || "#"} target="_blank" rel="noopener noreferrer">{p.title || "(제목 없음)"}</a>
-                  <span class="post-meta">{["r/" + (p.subreddit || "").replace(/^r\//, ""), timeAgo(p.ts)].filter(Boolean).join(" · ")}</span>
-                </li>
-              )}</For>
-            </Show>
-          </ul>
-          <h3 class="dlg-sub">관련 뉴스</h3>
-          <ul class="post-list">
-            <Show when={newsPosts().length} fallback={<li class="post-empty">{newsEmpty()}</li>}>
-              <For each={newsPosts()}>{(p) => (
-                <li>
-                  <a href={p.url || "#"} target="_blank" rel="noopener noreferrer">{p.title || "(제목 없음)"}</a>
-                  <span class="post-meta">{[p.publisher, timeAgo(p.ts || null)].filter(Boolean).join(" · ")}</span>
-                </li>
-              )}</For>
-            </Show>
-          </ul>
-          <Show when={!isCryptoTicker(dlgTicker())}>
+          </details>
+          <details class="dp-more">
+            <summary><span class="dp-more-t">재무·공시</span><span class="dp-more-s">SEC EDGAR</span></summary>
           <Show when={fundLoading()}><p class="dlg-status">재무/공시 불러오는 중…</p></Show>
           <Show when={fundError()}><p class="dlg-status">{fundError()}</p></Show>
           <Show when={!fundLoading()}>
@@ -1550,6 +1608,7 @@ export default function Dashboard() {
               </Show>
             </Show>
           </Show>
+          </details>
           </Show>
           <p class="disclaimer">1년 일봉 기준으로 자동 계산된 참고 지표이며, 투자 판단의 근거가 아닙니다.</p>
         </div>
