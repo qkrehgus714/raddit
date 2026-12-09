@@ -7,6 +7,7 @@
 import type { Point } from "./indicators";
 import { RANGE_SPEC } from "./indicators";
 import { TtlCache } from "./cache";
+import { etDay } from "./tz";
 
 const APEWISDOM_URL = (filter: string, page: number) =>
   `https://apewisdom.io/api/v1.0/filter/${filter}/page/${page}`;
@@ -580,7 +581,7 @@ const FINRA_SHVOL_URL = (yyyymmdd: string) =>
  * 당일 파일은 장 마감 후 저녁(~18시 ET) 게시 — 아직 없으면 404로 자연히 전일로 소급.
  */
 export function finraDateCandidates(now: Date = new Date(), max = 5): string[] {
-  const etToday = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(now);
+  const etToday = etDay(now.getTime() / 1000);
   const d = new Date(`${etToday}T00:00:00Z`);
   const out: string[] = [];
   while (out.length < max) {

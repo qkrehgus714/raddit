@@ -17,6 +17,7 @@ import type { MentionItem, SpikeQuote } from "./upstream";
 import { checkNews, etDay, isMarketWindow, marketSession, SPIKE } from "./spike";
 import type { MarketSession } from "./spike";
 import { getDaily, peekFinraShortMap } from "./services";
+import { kstTime } from "./tz";
 
 // ── 튜닝 상수 — 임계값 조정은 여기서만 (설계 §4·§5, 결정 D1~D10) ──
 
@@ -554,7 +555,7 @@ const REAL: SignalDeps = {
 };
 
 function kstNow(nowMs: number): string {
-  return new Date(nowMs).toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul", hour12: false });
+  return kstTime(new Date(nowMs));
 }
 
 /** 같은 ApeWisdom 티커가 페이지 간 중복으로 올 수 있다 — 먼저 나온(언급 많은) 쪽을 남긴다. */
