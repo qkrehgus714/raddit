@@ -4,7 +4,7 @@ import { createSignal, createEffect, onMount, onCleanup, createMemo, Show, For }
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, createSeriesMarkers } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams, TickMarkFormatter, ISeriesMarkersPluginApi, SeriesMarker } from "lightweight-charts";
 import { computeDivergences } from "../lib/indicators";
-import { alignMentions, signalDetailRange, toLineData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
+import { alignMentions, overlayReadable, signalDetailRange, toLineData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
 import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBands";
 import { fmtPrice, fmtVol, SESSION_TAG, STAGE_NAME, type PriceSession } from "../lib/format";
 import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
@@ -187,6 +187,9 @@ export default function Dashboard() {
   // 레딧 언급 겹침 (#187) — 종목별 시간 언급 이력(/api/mention-series)을 봉 시각에 맞춰 왼쪽 축에
   const [showMention, setShowMention] = createSignal(true);
   const [mentionNote, setMentionNote] = createSignal("");
+  /** 언급 선을 실제로 그렸는가 — 범례·차트 높이·5분봉 전환 버튼을 여기에 맞춘다 */
+  const [menDrawn, setMenDrawn] = createSignal(false);
+  const [menSwitch, setMenSwitch] = createSignal(false);
   /** 서버 언급 이력 첫 시각 — 신호 탭에서 연 상세의 기본 범위를 정한다 */
   let mentionSince: number | null = null;
   /** 받은 언급 이력. err=true 는 조회 실패 — 정상적인 빈 이력("이력 없는 종목")과 구분한다 */
@@ -480,8 +483,9 @@ export default function Dashboard() {
     const menOpts: any = { priceScaleId: "left", priceFormat: menFmt, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: menScale };
     menKSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-k"), lineWidth: 1, lineStyle: LineStyle.SparseDotted, lastValueVisible: false, ...menOpts });
     menBSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-b"), lineWidth: 1, lineStyle: LineStyle.Dashed, lastValueVisible: false, ...menOpts });
-    menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lastValueVisible: true, ...menOpts });
-    chart.priceScale("left").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.22 }, borderColor: line });
+    // 마지막 값 배지는 두지 않는다 — 왼쪽 축 라벨이 겹쳐 어지러웠다(#189). 값은 툴팁으로.
+    menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lastValueVisible: false, ...menOpts });
+    chart.priceScale("left").applyOptions({ scaleMargins: MEN_BAND.mention, borderColor: line });
     chart.subscribeCrosshairMove(onCrosshair);
   }
 
@@ -657,10 +661,32 @@ export default function Dashboard() {
   }
 
   // ── 레딧 언급 겹침 (#187) ──
+  /**
+   * 언급 띠 (#189): 언급 선을 그릴 땐 차트를 위아래로 나눈다 — 위 띠에 언급, 가운데 캔들, 아래 거래량.
+   * 같은 높이에 겹치면 언급 선이 캔들을 가로질러 가격 신호처럼 읽혔다.
+   */
+  const MEN_BAND = {
+    mention: { top: 0.03, bottom: 0.75 },
+    candleWith: { top: 0.3, bottom: 0.2 },
+    candleWithout: { top: 0.2, bottom: 0.1 }, // lightweight-charts 기본값
+  };
+
+  /**
+   * 왼쪽(언급) 축 켜고 끄기. lightweight-charts 5.3 은 오버레이 시리즈(거래량)의 마지막 값 라벨을
+   * 보이는 모든 축에 그린다(_backLabels → 오버레이는 어느 축이든 라벨을 돌려준다). 그래서 왼쪽 축이
+   * 보이는 동안엔 거래량 라벨·가격선을 끈다 — 거래량은 툴팁에 있다 (#189).
+   */
+  function setLeftAxis(visible: boolean) {
+    chart?.applyOptions({ leftPriceScale: { visible } });
+    volSeries?.applyOptions({ lastValueVisible: !visible, priceLineVisible: !visible });
+  }
+
   function clearMentions() {
     menMSeries?.setData([]); menBSeries?.setData([]); menKSeries?.setData([]);
     mentionByTime = new Map();
-    chart?.applyOptions({ leftPriceScale: { visible: false } });
+    setMenDrawn(false); setMenSwitch(false);
+    setLeftAxis(false);
+    candleSeries?.priceScale().applyOptions({ scaleMargins: MEN_BAND.candleWithout });
   }
 
   /** 지금 차트 봉에 언급 선을 맞춰 그린다. 봉·언급 둘 중 하나라도 없으면 비운다. */
@@ -678,7 +704,15 @@ export default function Dashboard() {
     const pts = alignMentions(md, data.points.map((p: any) => p.t as number), data.range);
     const vals = pts.filter((p): p is OverlayPoint => "m" in p);
     const since = md.since != null ? new Intl.DateTimeFormat("ko-KR", { timeZone: KST_TZ, month: "numeric", day: "numeric" }).format(new Date(md.since * 1000)) : "";
-    if (!vals.length) { setMentionNote(`이 구간에는 레딧 언급 이력이 없습니다 (이력 ${since}부터)`); return; }
+    if (!overlayReadable(data.range, vals.length)) {
+      // 일·주·월·년에서 몇 봉뿐이면 선이 잡음처럼 읽힌다 — 그리지 않고 5분봉을 권한다. 이력이 쌓이면 저절로 그려진다.
+      const coarse = data.range !== "min";
+      setMentionNote(coarse
+        ? `언급 이력이 ${since}부터라 이 범위에선 장 마감 기준 ${vals.length}봉뿐이어서 선을 그리지 않습니다 (10봉부터 표시)`
+        : `이 구간에는 레딧 언급 이력이 없습니다 (이력 ${since}부터)`);
+      setMenSwitch(coarse);
+      return;
+    }
     // 공백 칸은 lightweight-charts 가 앞뒤를 이어 버리므로 toLineData 가 공백 앞 점을 투명하게 해 끊는다
     const line = (f: (p: OverlayPoint) => number | null) =>
       toLineData(pts, f).map(d => ({ ...d, time: d.time as UTCTimestamp }));
@@ -686,11 +720,12 @@ export default function Dashboard() {
     menBSeries!.setData(line(p => p.b));
     menKSeries!.setData(line(p => p.k));
     mentionByTime = new Map(vals.map(p => [p.time, p]));
-    // 좁은 화면에선 왼쪽 축 눈금을 숨겨 캔들 폭을 지킨다 — 값은 툴팁과 범례로
+    candleSeries?.priceScale().applyOptions({ scaleMargins: MEN_BAND.candleWith });
+    // 좁은 화면에선 왼쪽 축 눈금을 숨겨 캔들 폭을 지킨다 — 값은 툴팁으로
     const narrow = (chartWrapRef?.clientWidth ?? 999) < 480;
-    chart.applyOptions({ leftPriceScale: { visible: !narrow } });
-    setMentionNote(vals.length < 6 && data.range !== "min"
-      ? `언급 이력은 ${since}부터라 이 범위에선 ${vals.length}봉뿐입니다 — 5분봉에서 잘 보입니다` : `이력 ${since}부터`);
+    setLeftAxis(!narrow);
+    setMenDrawn(true);
+    setMentionNote(data.range === "min" ? `이력 ${since}부터` : `장 마감(16:00 ET) 시각 값 · 이력 ${since}부터`);
   }
 
   /** 언급 이력 조회. 같은 종목을 다시 받을 때(주기 갱신)는 받는 동안 기존 선을 그대로 둔다. */
@@ -1380,13 +1415,17 @@ export default function Dashboard() {
           </div>
           <Show when={showMention()}>
             <div class="men-legend">
-              <span class="men-key"><i class="sw m"></i>레딧 언급(24시간, 왼쪽 축)</span>
-              <span class="men-key"><i class="sw b"></i>평소</span>
-              <span class="men-key"><i class="sw k"></i>×3 기준</span>
-              <Show when={mentionNote()}><span class="men-note">{mentionNote()}</span></Show>
+              <Show when={menDrawn()}>
+                <span class="men-key"><i class="sw m"></i>레딧 언급(24시간, 위 띠)</span>
+                <span class="men-key"><i class="sw b"></i>평소</span>
+                <span class="men-key"><i class="sw k"></i>×3 기준</span>
+              </Show>
+              <Show when={mentionNote()}><span class="men-note">{mentionNote()}
+                <Show when={menSwitch()}>{" "}<button type="button" class="men-switch" onClick={() => { autoRangeTicker = null; setDlgRange("min"); loadDetail(); }}>5분봉으로 보기</button></Show>
+              </span></Show>
             </div>
           </Show>
-          <div id="chart-wrap" classList={{ dim: chartDim() }} ref={chartWrapRef}>
+          <div id="chart-wrap" classList={{ dim: chartDim(), "men-on": menDrawn() }} ref={chartWrapRef}>
             <div class="chart-canvas" ref={chartContainerRef}></div>
             <div class="chart-msg" hidden={!chartMsg()}>{chartMsg()}</div>
             <div class="tip" id="chart-tip" hidden></div>

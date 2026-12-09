@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignMentions, signalDetailRange, k3Of, toLineData, type MentionSeriesData } from "./mentionOverlay";
+import { alignMentions, overlayReadable, signalDetailRange, k3Of, toLineData, type MentionSeriesData } from "./mentionOverlay";
 
 const H = 3600, D = 86_400;
 const T0 = Date.UTC(2026, 11, 4, 0, 0, 0) / 1000;
@@ -19,7 +19,7 @@ describe("k3Of", () => {
   });
 });
 
-describe("alignMentions", () => {
+describe("alignMentions — 공통", () => {
   it("이력이 없으면 빈 배열", () => {
     expect(alignMentions({ t: [], m: [], b: [], K: 2 }, [T0, T0 + D], "day")).toEqual([]);
   });
@@ -27,28 +27,9 @@ describe("alignMentions", () => {
   it("봉이 없으면 빈 배열", () => {
     expect(alignMentions(series(5, () => 3), [], "day")).toEqual([]);
   });
+});
 
-  it("일봉: 봉 구간 안 마지막 스냅샷 값을 그 봉에 둔다", () => {
-    const s = series(48, i => i); // 0..47
-    const pts = alignMentions(s, [T0, T0 + D], "day");
-    expect(pts).toEqual([
-      { time: T0, m: 23, b: 2, k: 10 },
-      { time: T0 + D, m: 47, b: 2, k: 10 },
-    ]);
-  });
-
-  it("출력 시각은 봉 시각만 쓴다 — 시간축에 봉 아닌 칸이 끼지 않게", () => {
-    const s = series(48, i => i);
-    const bars = [T0 + 30 * 60, T0 + D + 30 * 60];
-    expect(alignMentions(s, bars, "day").map(p => p.time)).toEqual(bars);
-  });
-
-  it("이력 시작 전 봉은 아예 내보내지 않는다", () => {
-    const s = series(24, () => 5, () => 2, T0 + 2 * D);
-    const bars = [T0, T0 + D, T0 + 2 * D];
-    expect(alignMentions(s, bars, "day")).toEqual([{ time: T0 + 2 * D, m: 5, b: 2, k: 10 }]);
-  });
-
+describe("alignMentions — 5분봉", () => {
   it("5분봉: 직전 정시 스냅샷 값을 이어 받는다", () => {
     const s = series(3, i => [4, 9, 12][i]);
     const bars = Array.from({ length: 24 }, (_, j) => T0 + j * 300); // 00:00 ~ 01:55
@@ -68,53 +49,92 @@ describe("alignMentions", () => {
     expect(pts.length).toBe(3);
   });
 
-  it("중간 공백 봉은 값 없는 칸(whitespace)으로 선을 끊는다", () => {
-    const t = [T0, T0 + 2 * D];
-    const pts = alignMentions({ t, m: [5, 8], b: [2, 2], K: 2 }, [T0, T0 + D, T0 + 2 * D], "day");
-    expect(pts).toEqual([
-      { time: T0, m: 5, b: 2, k: 10 },
-      { time: T0 + D },
-      { time: T0 + 2 * D, m: 8, b: 2, k: 10 },
-    ]);
-  });
-
   it("그 시각 목록 밖(m=null)이면 그 봉은 값 없는 칸", () => {
     const s = series(3, i => (i === 1 ? null : 6));
-    const bars = [T0, T0 + H, T0 + 2 * H];
-    const pts = alignMentions(s, bars, "min");
+    const pts = alignMentions(s, [T0, T0 + H, T0 + 2 * H], "min");
     expect(pts[1]).toEqual({ time: T0 + H });
     expect(pts.length).toBe(3);
   });
+});
+
+// 일·주·월·년 봉 값 = 그 봉 마지막 거래일 장 마감(16:00 ET) 시각의 24시간 언급.
+// 2026-12-04 는 금요일, 12월은 EST(UTC−5) 라 마감 = 21:00 UTC. 일봉 시각은 개장(14:30 UTC).
+describe("alignMentions — 일·주봉은 장 마감 값", () => {
+  const OPEN = 14 * H + 30 * 60, CLOSE = 21 * H;
+  const FRI = T0 + OPEN, MON = T0 + 3 * D + OPEN, TUE = T0 + 4 * D + OPEN;
+
+  it("일봉 값은 그 날 장 마감 스냅샷 — 다음 날 아침 값이 아니라", () => {
+    const s = series(48, i => i); // 12-04 00시 ~ 12-05 23시
+    expect(alignMentions(s, [FRI], "day")).toEqual([{ time: FRI, m: 21, b: 2, k: 10 }]);
+  });
+
+  it("금요일 봉에 주말 값이 들어가지 않는다 (V 자 하락의 원인)", () => {
+    // 금요일 마감 20회, 토요일 내내 1회로 떨어진다
+    const s = series(24 * 4, i => (i <= 21 ? 20 : i < 72 ? 1 : 9));
+    const pts = valued(alignMentions(s, [FRI, MON], "day"));
+    expect(pts.map(p => p.m)).toEqual([20, 9]);
+  });
+
+  it("마감 전인 오늘 봉은 그리지 않는다 — 진행 중 값을 완성된 값처럼 보이지 않게", () => {
+    const s = series(19, () => 5); // 12-04 00~18시, 마감(21시) 전
+    expect(alignMentions(s, [FRI], "day")).toEqual([]);
+  });
+
+  it("이력 시작 전에 마감한 봉은 내보내지 않는다", () => {
+    const s = series(24, () => 5, () => 2, T0 + 2 * H); // 12-04 02시부터
+    const THU = FRI - D;
+    expect(alignMentions(s, [THU, FRI], "day").map(p => p.time)).toEqual([FRI]);
+  });
+
+  it("마감 정시 스냅샷이 빠지면 2시간 안의 직전 값, 그보다 오래면 빈 칸", () => {
+    const t = [T0 + 19 * H, T0 + 3 * D + 18 * H, T0 + 4 * D + 21 * H];
+    const s = { t, m: [7, 8, 9], b: [2, 2, 2], K: 2 };
+    expect(alignMentions(s, [FRI, MON, TUE], "day")).toEqual([
+      { time: FRI, m: 7, b: 2, k: 10 },
+      { time: MON },
+      { time: TUE, m: 9, b: 2, k: 10 },
+    ]);
+  });
+
+  it("마감 시각에 목록 밖(m=null)이면 빈 칸", () => {
+    const s = series(24 * 5, i => (i === 3 * 24 + 21 ? null : 4));
+    const pts = alignMentions(s, [FRI, MON, TUE], "day");
+    expect(pts[1]).toEqual({ time: MON });
+  });
 
   it("평소가 없으면 b·k 는 null", () => {
-    const s = series(1, () => 6, () => null);
-    expect(alignMentions(s, [T0], "day")).toEqual([{ time: T0, m: 6, b: null, k: null }]);
+    const s = series(22, () => 6, () => null);
+    expect(alignMentions(s, [FRI], "day")).toEqual([{ time: FRI, m: 6, b: null, k: null }]);
   });
 
-  it("주말을 건너뛴 일봉: 봉 길이는 하루로 자른다 (금요일 봉에 일요일 값이 들어가지 않게)", () => {
-    const fri = T0, mon = T0 + 3 * D;
-    const s = series(96, i => i); // 금 00시 ~ 일 23시 + 월 0~23
-    const pts = valued(alignMentions(s, [fri, mon], "day"));
-    expect(pts[0]).toMatchObject({ time: fri, m: 23 });
-    expect(pts[1]).toMatchObject({ time: mon, m: 95 });
+  it("서머타임(EDT)엔 마감이 20:00 UTC", () => {
+    const J0 = Date.UTC(2026, 6, 1, 0, 0, 0) / 1000; // 2026-07-01 수요일
+    const s = series(24, i => i, () => 2, J0);
+    expect(valued(alignMentions(s, [J0 + 13 * H + 30 * 60], "day"))[0].m).toBe(20);
   });
 
-  it("마지막 봉은 그 봉 구간 안 최신 값", () => {
-    const s = series(30, i => i);
-    const pts = valued(alignMentions(s, [T0, T0 + D], "day"));
-    expect(pts[1]).toMatchObject({ time: T0 + D, m: 29 });
+  it("주봉 값은 그 주 마지막 평일(금) 마감", () => {
+    const MON_PREV = T0 - 4 * D + OPEN; // 11-30 월
+    const s = series(24 * 6, i => i, () => 2, T0 - 4 * D); // 11-30 00시 ~ 12-05 23시
+    const pts = valued(alignMentions(s, [MON_PREV, MON], "week"));
+    expect(pts).toEqual([{ time: MON_PREV, m: 4 * 24 + 21, b: 2, k: 10 }]);
   });
 
-  it("주봉: 주 안 마지막 스냅샷", () => {
-    const s = series(24 * 10, i => i);
-    const w = 7 * D;
-    const pts = valued(alignMentions(s, [T0, T0 + w], "week"));
-    expect(pts.map(p => p.m)).toEqual([7 * 24 - 1, 24 * 10 - 1]);
+  it("출력 시각은 봉 시각, 오름차순", () => {
+    const s = series(24 * 5, () => 3);
+    expect(alignMentions(s, [TUE, FRI, MON], "day").map(p => p.time)).toEqual([FRI, MON, TUE]);
   });
+});
 
-  it("정렬되지 않은 봉 시각도 오름차순으로 내보낸다", () => {
-    const s = series(48, i => i);
-    expect(alignMentions(s, [T0 + D, T0], "day").map(p => p.time)).toEqual([T0, T0 + D]);
+describe("overlayReadable", () => {
+  it("5분봉은 한 봉이라도 있으면 그린다", () => {
+    expect(overlayReadable("min", 1)).toBe(true);
+    expect(overlayReadable("min", 0)).toBe(false);
+  });
+  it("일·주·월·년은 언급 봉이 10개 이상일 때만 — 몇 점이면 잡음처럼 읽힌다", () => {
+    expect(overlayReadable("day", 9)).toBe(false);
+    expect(overlayReadable("day", 10)).toBe(true);
+    expect(overlayReadable("week", 4)).toBe(false);
   });
 });
 

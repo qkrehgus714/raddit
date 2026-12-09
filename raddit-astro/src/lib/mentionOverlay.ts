@@ -1,14 +1,18 @@
 /**
- * 상세 가격 차트에 겹치는 레딧 언급 선 (#187).
+ * 상세 가격 차트에 겹치는 레딧 언급 선 (#187, #189).
  *
  * lightweight-charts 시간축은 연속 시간이 아니라 "봉 칸"이다. 봉 시각이 아닌 점(정시 스냅샷)을
  * 그대로 넣으면 그 시각이 칸으로 끼어 일봉 사이에 시간 칸 24개가 생기고 캔들 간격이 무너진다.
- * 그래서 언급 값을 봉 시각에 맞춰 내린다 — 봉마다 "그 봉 구간 안 마지막 스냅샷"을 쓴다.
+ * 그래서 언급 값을 봉 시각에 맞춰 내린다.
  *
- * 봉 구간 끝 = min(다음 봉 시각, 봉 시각 + 명목 길이). 명목 길이로 자르는 이유: 금요일 일봉 다음
- * 봉은 월요일이라, 그대로 두면 금요일 봉에 일요일 밤 값이 들어간다.
- * 5분봉은 구간 안에 정시 스냅샷이 없는 봉이 대부분이라 직전 스냅샷을 최대 3시간 이어 받는다
- * (수집이 한 번 빠져도 선이 끊기지 않게, 오래 멈췄으면 끊기게).
+ * 5분봉: 직전 정시 스냅샷을 최대 3시간 이어 받는다(수집이 한 번 빠져도 선이 끊기지 않게).
+ *
+ * 일·주·월·년봉: 그 봉 마지막 거래일 장 마감(16:00 ET) 시각의 24시간 언급 하나를 쓴다 (#189).
+ * 예전엔 "봉 구간 안 마지막 스냅샷"이었는데, 일봉 시각이 개장(09:30 ET)이라 구간이 다음 날
+ * 개장 전까지 이어져 다음 날 아침 값·주말 값이 평일 봉에 들어갔다(NET 일봉의 V 자). 마감이
+ * 아직 안 온 봉(오늘 진행 중)과 마감 시각 스냅샷이 없는 봉은 그리지 않는다 — 불완전한 값을
+ * 완성된 값처럼 보이지 않게. 24시간 언급은 레딧 집계 자체가 굴러가는 창이라 수집을 시작한
+ * 첫날도 마감 시각 값은 온전한 하루치다.
  */
 
 /** 서버 /api/mention-series 응답 중 정렬에 쓰는 부분. t 는 오름차순 epoch 초. */
@@ -38,6 +42,38 @@ export const OVERLAY_HOLD_SEC = 3 * 3600;
 /** ×3 기준선 — 판정과 같은 평활: (M+K) ≥ 3(B+K) ⇔ M ≥ 3(B+K) − K. 지도 스파크와 같은 식. */
 export const k3Of = (b: number, K: number) => 3 * (b + K) - K;
 
+/** 장 마감 정시 스냅샷이 빠졌을 때 받아 주는 직전 스냅샷의 최대 거리 */
+export const OVERLAY_CLOSE_SLACK_SEC = 2 * 3600;
+
+const ET_PARTS = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", year: "numeric", month: "numeric", day: "numeric", weekday: "short", hour: "numeric", hour12: false,
+});
+function etParts(sec: number) {
+  const p: Record<string, string> = {};
+  for (const x of ET_PARTS.formatToParts(new Date(sec * 1000))) p[x.type] = x.value;
+  return { y: +p.year, mo: +p.month, d: +p.day, wd: p.weekday, h: +p.hour % 24 };
+}
+
+/** ET 날짜의 16:00(장 마감) epoch 초 — EST 면 21:00 UTC, EDT 면 20:00 UTC */
+function etCloseUtc(y: number, mo: number, d: number): number {
+  const est = Date.UTC(y, mo - 1, d, 21) / 1000;
+  return etParts(est).h === 16 ? est : est - 3600;
+}
+
+/**
+ * [t, end) 안에서 마지막 평일 장 마감 시각. 공휴일은 따지지 않는다 — 그날도 마감 시각의
+ * 24시간 언급은 그 기간 끝 값으로 쓸 만하다.
+ */
+export function lastCloseIn(t: number, end: number): number | null {
+  for (let day = Math.min(end - 1, t + 400 * 86_400); day >= t - 86_400; day -= 86_400) {
+    const p = etParts(day);
+    if (p.wd === "Sat" || p.wd === "Sun") continue;
+    const c = etCloseUtc(p.y, p.mo, p.d);
+    if (c < end && c >= t) return c;
+  }
+  return null;
+}
+
 /** t(오름차순)에서 x 미만인 마지막 인덱스, 없으면 −1 */
 function lastBefore(t: number[], x: number): number {
   let lo = 0, hi = t.length;
@@ -56,13 +92,24 @@ export function alignMentions(s: MentionSeriesData, barTimes: number[], range: s
   if (!s.t.length || !barTimes.length) return [];
   const bars = [...new Set(barTimes)].sort((a, b) => a - b);
   const nominal = OVERLAY_BAR_SEC[range] ?? OVERLAY_BAR_SEC.day;
+  const intraday = range === "min";
+  const lastSnap = s.t[s.t.length - 1];
   const out: Array<OverlayPoint | OverlayGap> = [];
   for (let i = 0; i < bars.length; i++) {
     const t = bars[i];
     const end = Math.min(i + 1 < bars.length ? bars[i + 1] : Infinity, t + nominal);
-    const from = Math.min(t, end - OVERLAY_HOLD_SEC);
-    const j = lastBefore(s.t, end);
-    const m = j >= 0 && s.t[j] >= from ? s.m[j] : null;
+    let j: number;
+    if (intraday) {
+      j = lastBefore(s.t, end);
+      if (j >= 0 && s.t[j] < Math.min(t, end - OVERLAY_HOLD_SEC)) j = -1;
+    } else {
+      const close = lastCloseIn(t, end);
+      // 마감 전(진행 중)이거나 이력 시작 전에 마감한 봉 → 값 없음 (앞뒤 빈 칸은 아래에서 버린다)
+      if (close == null || close > lastSnap) { out.push({ time: t }); continue; }
+      j = lastBefore(s.t, close + 1);
+      if (j >= 0 && s.t[j] < close - OVERLAY_CLOSE_SLACK_SEC) j = -1;
+    }
+    const m = j >= 0 ? s.m[j] : null;
     if (m == null) { out.push({ time: t }); continue; }
     const b = s.b[j] ?? null;
     out.push({ time: t, m, b, k: b == null ? null : k3Of(b, s.K) });
@@ -72,6 +119,14 @@ export function alignMentions(s: MentionSeriesData, barTimes: number[], range: s
   while (a < z && !("m" in out[a])) a++;
   while (z > a && !("m" in out[z - 1])) z--;
   return out.slice(a, z);
+}
+
+/** 일·주·월·년에서 선을 그리는 최소 언급 봉 수 — 이보다 적으면 몇 점이 잡음처럼 읽힌다 (#189) */
+export const OVERLAY_MIN_BARS = 10;
+
+/** 이 범위에서 언급 봉 n 개면 선을 그릴 만한가. 5분봉은 하루 안 시간 흐름이라 한 봉부터 그린다. */
+export function overlayReadable(range: string, n: number): boolean {
+  return range === "min" ? n > 0 : n >= OVERLAY_MIN_BARS;
 }
 
 /** 일봉에서도 언급 선이 읽힐 만큼 이력이 쌓였다고 보는 길이 */
