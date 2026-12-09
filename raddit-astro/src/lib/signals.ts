@@ -43,6 +43,8 @@ export const SIGNAL = {
   ACCEL_FRAC: 1 / 6,
   POLL_MS: 90_000,
   IDLE_POLL_MS: 600_000,        // 장외 시간(ET 20:00~4:00·주말)은 10분 간격
+  /** 장외 시간에 지도 실시간 점만 새로 고치는 간격 — 언급만 받고 시세·판정 상태는 건드리지 않는다 */
+  LIVE_IDLE_MS: 120_000,
   RING_KEEP_SEC: 2 * 3600,      // 가속 계산용 언급 링버퍼 (최근 2시간)
   EVENT_KEEP_SEC: 48 * 3600,    // 응답에 싣는 이벤트 이력
   NEWS_FRESH_SEC: 12 * 3600,
@@ -491,6 +493,57 @@ const ring: Array<{ t: number; m: Map<string, number> }> = [];
 let baselineCache: { at: number; table: BaselineTable | null } | null = null;
 let latest: SignalsPayload | null = null;
 let latestAt = 0;
+
+/**
+ * 언급 지도 실시간 점 — 폴러가 계산할 때 같이 남기는 [언급, 평소, 레딧 순위, 등급].
+ * 조회는 이 값만 읽는다(요청이 외부 호출을 일으키지 않게). 언급 3 이상·신호 종목만, 상한 LIVE_MAX.
+ */
+export interface MentionLive {
+  /** 마지막 계산 시각(초) */
+  ts: number;
+  /** 언급 값이 실제로 바뀐 마지막 계산 시각(초) — ApeWisdom 갱신 주기를 화면에 보이려고 */
+  changed_at: number;
+  m: Record<string, [number, number, number | null, string]>;
+}
+const LIVE_MAX = 400;
+let liveRows = new Map<string, [number, number, number | null, string]>();
+let liveTs = 0, liveChangedAt = 0, liveSig = "";
+const LV_CHAR: Record<Level, string> = { strong: "s", surge: "u", watch: "w" };
+
+function setLive(
+  mentions: MentionItem[], table: BaselineTable | null, levelOf: (t: string, M: number, B: number) => Level | null, nowSec: number,
+): void {
+  const rows = new Map<string, [number, number, number | null, string]>();
+  mentions.forEach((it, i) => {
+    if (rows.size >= LIVE_MAX || SIGNAL.NOISE_TICKERS.has(it.ticker)) return;
+    const b = pickBaseline(table, it.ticker, it.mentions_24h_ago).value;
+    const lv = levelOf(it.ticker, it.mentions, b);
+    if (it.mentions < 3 && !lv) return;
+    rows.set(it.ticker, [it.mentions, Math.round(b * 10) / 10, i + 1, lv ? LV_CHAR[lv] : "-"]);
+  });
+  const sig = [...rows].map(([t, r]) => `${t}:${r[0]}`).join(",");
+  if (sig !== liveSig) { liveSig = sig; liveChangedAt = nowSec; }
+  liveRows = rows; liveTs = nowSec;
+}
+
+/**
+ * 장외 시간용 — 언급만 다시 받아 실시간 점을 갱신한다. 시세 조회·판정 상태(states)·신호 결과(latest)는
+ * 건드리지 않는다. 등급은 직전 판정 상태를 이전 등급으로 삼아 같은 규칙(judgeSurge·holdLevel)으로 본다.
+ */
+export async function refreshLive(deps: SignalDeps = depsOverride ?? REAL, nowMs: number = Date.now()): Promise<void> {
+  const mentions = dedupe(await deps.fetchMentions());
+  const table = deps.baseline(nowMs);
+  setLive(mentions, table, (t, M, B) => holdLevel(states.get(t)?.level ?? null,
+    judgeSurge(M, B, { wordTicker: SIGNAL.WORD_TICKERS.has(t) }), M, B), Math.floor(nowMs / 1000));
+}
+
+/** 요청한 종목 + 지금 신호·관찰인 종목. 계산 전이면 빈 결과. */
+export function getMentionLive(tickers: Iterable<string>): MentionLive {
+  const m: MentionLive["m"] = {};
+  for (const t of tickers) { const r = liveRows.get(t); if (r) m[t] = r; }
+  for (const [t, r] of liveRows) if (r[3] !== "-") m[t] = r;
+  return { ts: liveTs, changed_at: liveChangedAt, m };
+}
 /** 응답이 이보다 오래 묵었으면 요청 때 다시 계산한다 (폴러가 꺼졌거나 밀렸을 때). */
 const MAX_AGE_MS = 120_000;
 /** 레딧 밖 급등 후보 공급원. 테스트는 null 이나 가짜로 갈아끼운다. */
@@ -517,6 +570,7 @@ export function _resetSignalState(): void {
   latest = null;
   latestAt = 0;
   poolCache = null;
+  liveRows = new Map(); liveTs = 0; liveChangedAt = 0; liveSig = "";
 }
 
 let depsOverride: SignalDeps | null = null;
@@ -614,6 +668,10 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   });
   const candTickers = new Set(cands.map(c => c.it.ticker));
   for (const t of [...states.keys()]) if (!candTickers.has(t)) states.delete(t);
+
+  // 지도 실시간 점 (#174 후속) — 판정과 같은 평소·등급을 그대로 남긴다
+  const lvOf = new Map(cands.map(c => [c.it.ticker, c.level]));
+  setLive(mentions, table, t => lvOf.get(t) ?? null, nowSec);
 
   // 2) 후보만 시세 (v7 배치) + 5일 변화 (일봉 10분 캐시)
   const quotes = cands.length ? await deps.fetchQuotes([...candTickers]) : new Map<string, SpikeQuote>();
@@ -817,4 +875,16 @@ export function ensureSignalWatch(): void {
     setTimeout(tick, delay).unref?.();
   };
   setTimeout(tick, 15_000).unref?.(); // 급등(5초)·이력(10초) 폴러와 겹치지 않게
+
+  // 장외 시간엔 전체 계산이 10분 간격이라, 지도 실시간 점만 2분마다 언급으로 새로 고친다.
+  // 30초마다 나이만 보고, 마지막 계산(전체든 언급만이든)이 2분을 넘었을 때만 받는다.
+  const liveTick = async () => {
+    if (!isMarketWindow() && Date.now() / 1000 - liveTs >= SIGNAL.LIVE_IDLE_MS / 1000) {
+      try { await refreshLive(); } catch (e) {
+        console.warn("[signals] 실시간 점 갱신 실패:", e instanceof Error ? e.message : e);
+      }
+    }
+    setTimeout(liveTick, 30_000).unref?.();
+  };
+  setTimeout(liveTick, 45_000).unref?.();
 }
