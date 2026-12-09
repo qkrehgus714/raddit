@@ -420,7 +420,7 @@
   /* 모바일 ≤640px: 표를 가로 스크롤 뒤에 숨기지 않고 핵심 열만 남긴다 (#174) */
   @media (max-width: 640px) {
     table.list-table, table.sig-table { min-width: 0; }
-    table.list-table th:nth-child(1), table.list-table td:nth-child(1),
+    table.list-table th:nth-child(1), table.list-table td:nth-child(1):not([colspan]),
     table.list-table th:nth-child(5), table.list-table td:nth-child(5),
     table.list-table th:nth-child(7), table.list-table td:nth-child(7),
     table.list-table th:nth-child(8), table.list-table td:nth-child(8),

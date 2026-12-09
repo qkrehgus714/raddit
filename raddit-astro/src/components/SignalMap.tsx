@@ -12,7 +12,7 @@
  */
 import { batch, createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from "solid-js";
 import type { MentionHistory } from "../lib/mentionHistory";
-import { advance, crossings, interp, mergeUpdate, nextFetchDelay, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
+import { advance, crossings, interp, mergeUpdate, nextFetchDelay, remapPos, sameLive, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
 import {
   domainOf, endAnchored, labelCap, levelAt, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths,
   type Box, type ListItem,
@@ -25,7 +25,11 @@ export interface MapSigInfo {
   price: number | null; price_session?: PriceSession | null; p1: number | null;
 }
 /** 지도에서 고른 종목의 그 시각 값. at = "12:00" 같은 KST 시각 */
-export interface MapPick { ticker: string; at: string; m: number | null; b: number | null; rank: number | null; ratio: number | null }
+export interface MapPick {
+  ticker: string; at: string; m: number | null; b: number | null; rank: number | null; ratio: number | null;
+  /** 지금 시각을 보고 있었나 — 아니면 현재 단계를 과거 언급과 섞지 않는다 */
+  now: boolean;
+}
 
 const LV_KO = { strong: "강", surge: "급증", watch: "관찰" } as const;
 
@@ -48,6 +52,8 @@ const hms = (ts: number) => new Date((ts + 9 * 3600) * 1000).toISOString().slice
 
 export default function SignalMap(props: {
   signals: () => MapSigInfo[];
+  /** 신호 조회 상태 문구 — 불러오는 중·실패면 "신호 목록 밖"이라 단정하지 않는다. 정상이면 "" */
+  sigNote?: () => string;
   onOpen: (pick: MapPick, info: MapSigInfo | null) => void;
 }) {
   /** 시간별 이력(/api/mention-history) */
@@ -73,7 +79,7 @@ export default function SignalMap(props: {
   let countT0 = -1e9, countFrom = -1;
 
   // ── rAF 루프: 재생 중이거나 파동·카운트업이 남아 있을 때만 돈다
-  let raf = 0, lastT = 0;
+  let raf = 0, lastT = 0, alive = true;
   const busy = (t: number) => ps().playing || ripples().length > 0 || t - countT0 < COUNT_MS;
   const frame = (t: number) => {
     raf = 0;
@@ -83,27 +89,30 @@ export default function SignalMap(props: {
     const s = ps();
     if (s.playing) setPs(advance(s, dt, n()));
     if (ripples().some(r => t - r.t0 >= RIPPLE_MS)) setRipples(ripples().filter(r => t - r.t0 < RIPPLE_MS));
-    if (busy(t) && !document.hidden) raf = requestAnimationFrame(frame); else lastT = 0;
+    // frame 안에서 setPs 가 효과를 돌려 kick() 으로 이미 예약했을 수 있다 — 콜백은 하나만
+    if (busy(t) && !document.hidden) { if (!raf) raf = requestAnimationFrame(frame); }
+    else lastT = 0;
   };
-  const kick = () => { if (!raf && typeof document !== "undefined" && !document.hidden) { lastT = 0; raf = requestAnimationFrame(frame); } };
+  const kick = () => { if (alive && !raf && typeof document !== "undefined" && !document.hidden) { lastT = 0; raf = requestAnimationFrame(frame); } };
 
   // ── 정시 재조회: 새 프레임이 하나 붙으면 마지막을 보고 있던 경우 한 칸 이동
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const schedule = (ms: number, retry = 0) => { clearTimeout(timer); timer = setTimeout(() => load(retry), ms); };
+  const schedule = (ms: number, retry = 0) => { clearTimeout(timer); if (alive) timer = setTimeout(() => load(retry), ms); };
   const load = (retry = 0) => {
     fetch("/api/mention-history", { signal: AbortSignal.timeout(30000), cache: "no-cache" })
       .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d: MentionHistory) => {
+        if (!alive) return;
         // 새 정시 프레임 여부는 이력끼리 비교한다(실시간 프레임이 더 최근이어도 이력은 바꿔 넣어야 한다)
         const old = base(), u = mergeUpdate(old, d), s = ps();
         setErr("");
         if (u.step === "none") {
+          // 처음부터 비어 있으면 빈 이력으로 확정한다("이력이 아직 없습니다" + 실시간 시작)
+          if (!old) setBase(d);
           // 수집이 늦었을 수 있다 — 10분 뒤 두 번까지 다시
           return schedule(retry < 2 ? 10 * 60_000 : nextFetchDelay(Date.now()), retry < 2 ? retry + 1 : 0);
         }
         const nn = withLive(d, lives()).frames.length, last = nn - 1;
-        // 72개 창이 밀렸으면 같은 시각을 계속 보도록 한 칸 당긴다
-        const slid = old && u.step === "one" && old.frames.length === d.frames.length ? 1 : 0;
         // 실시간 점이 이미 지금 위치에 있으면 정시 이력은 조용히 바꿔 넣는다(같은 값을 두 번 움직이지 않게)
         const animate = u.step === "one" && !lives().length && s.follow && !s.playing && !s.reduced && nn > 1;
         // 데이터와 위치를 한 번에 바꾼다 — 따로 바꾸면 중간에 엉뚱한 시각(0번)의 목록이 잠깐 계산된다
@@ -111,12 +120,14 @@ export default function SignalMap(props: {
           setBase(d);
           if (animate) { setPs({ ...s, pos: last - 1, playing: true, follow: false }); setToNow(true); }
           else if (s.follow || !old) setPs({ ...s, pos: last, playing: false, follow: true });
-          else setPs({ ...s, pos: Math.max(0, Math.min(last, s.pos - slid)) });
+          // 과거를 보던 중이면 같은 시각(ts)을 새 배열에서 찾아 계속 본다
+          else setPs({ ...s, pos: Math.min(last, remapPos(hist()?.frames ?? old.frames, withLive(d, lives()).frames, s.pos)) });
         });
         if (animate) kick();
         schedule(nextFetchDelay(Date.now()));
       })
       .catch(() => {
+        if (!alive) return;
         if (!hist()) setErr("언급 이력을 불러오지 못했습니다");
         schedule(retry < 2 ? 10 * 60_000 : nextFetchDelay(Date.now()), retry < 2 ? retry + 1 : 0);
       });
@@ -126,9 +137,11 @@ export default function SignalMap(props: {
   let liveTimer: ReturnType<typeof setTimeout> | undefined;
   const applyLive = (d: LiveSnap) => {
     if (!d.ts) return; // 서버가 막 재기동해 아직 계산 전
+    if (d.ts < (liveInfo()?.checked ?? 0)) return; // 늦게 도착한 옛 응답
     setLiveInfo({ checked: d.ts, changed: d.changed_at, poll: d.poll_s ?? 90 });
     const b = base(), cur = lives()[lives().length - 1];
-    if (!b || (cur && (d.ts <= cur.ts || d.changed_at === cur.changed_at))) return;
+    // 지도 값(언급·기준선·순위·등급)이 하나라도 바뀌었을 때만 새 프레임
+    if (!b || (cur && (d.ts <= cur.ts || sameLive(cur, d)))) return;
     const s = ps();
     const next = cur ? [cur, d] : [d];
     const nn = withLive(b, next).frames.length;
@@ -140,14 +153,16 @@ export default function SignalMap(props: {
       batch(() => { setLives([d]); if (s.follow) setPs({ ...s, pos: Math.max(0, withLive(b, [d]).frames.length - 1) }); });
     }
   };
+  let liveSeq = 0;
   const pollLive = () => {
     clearTimeout(liveTimer);
-    if (typeof document === "undefined" || document.hidden) return;
+    if (!alive || typeof document === "undefined" || document.hidden) return;
+    const my = ++liveSeq; // 탭 복귀로 요청이 겹치면 마지막 것만 다음 조회를 예약한다
     fetch("/api/mention-live", { signal: AbortSignal.timeout(20000), cache: "no-cache" })
       .then(r => (r.ok ? r.json() : null))
-      .then((d: LiveSnap | null) => { if (d) applyLive(d); })
+      .then((d: LiveSnap | null) => { if (d && alive) applyLive(d); })
       .catch(() => {})
-      .finally(() => { if (!document.hidden) liveTimer = setTimeout(pollLive, LIVE_MS); });
+      .finally(() => { if (alive && my === liveSeq && !document.hidden) liveTimer = setTimeout(pollLive, LIVE_MS); });
   };
   // 이동이 끝나면 직전 실시간 프레임을 걷어 낸다(슬라이더 칸이 쌓이지 않게)
   createEffect(() => {
@@ -169,6 +184,7 @@ export default function SignalMap(props: {
     };
     document.addEventListener("visibilitychange", onVis);
     onCleanup(() => {
+      alive = false; clearTimeout(flashT);
       rmq?.removeEventListener("change", onRm);
       document.removeEventListener("visibilitychange", onVis);
       cancelAnimationFrame(raf); raf = 0; clearTimeout(timer); clearTimeout(liveTimer);
@@ -190,6 +206,7 @@ export default function SignalMap(props: {
 
   // 시각이 한 칸 전진하면 파동·목록 강조, 그 밖의 변화는 카운트업만
   let prevPos = -1, prevHist: MentionHistory | null = null;
+  let flashT: ReturnType<typeof setTimeout> | undefined;
   createEffect(() => {
     const p = pos(), h = hist(); if (!h) return;
     // 데이터가 바뀌면(정시 갱신) 인덱스가 밀렸을 수 있다 — 비교 기준만 새로 잡는다
@@ -202,7 +219,8 @@ export default function SignalMap(props: {
     if (crossed.length) {
       setRipples([...ripples(), ...crossed.map((tk, k) => ({ id: t + k, tk, t0: t }))]);
       setFlash(new Set(crossed));
-      setTimeout(() => setFlash(new Set<string>()), FLASH_MS);
+      clearTimeout(flashT);
+      flashT = setTimeout(() => setFlash(new Set<string>()), FLASH_MS);
     }
     kick();
   });
@@ -333,7 +351,7 @@ export default function SignalMap(props: {
 
   const pick = (tk: string): MapPick => {
     const h = hist()!, i = pos(), m = h.m[tk]?.[i] ?? null, b = h.b[tk]?.[i] ?? null;
-    return { ticker: tk, at: kstLabel(h.frames[i]).hm + " KST", m, b, rank: h.r[tk]?.[i] ?? null, ratio: m != null && b != null ? ratioOf(m, b, h.K) : null };
+    return { ticker: tk, at: kstLabel(h.frames[i]).hm + " KST", now: atNow(), m, b, rank: h.r[tk]?.[i] ?? null, ratio: m != null && b != null ? ratioOf(m, b, h.K) : null };
   };
   const choose = (tk: string) => { setSel(tk); setSheet(true); };
 
@@ -391,8 +409,8 @@ export default function SignalMap(props: {
           <button type="button" class="live" classList={{ on: ps().follow }} onClick={toLatest} disabled={ps().follow}>최신</button>
         </div>
       </Show>
-      <p class="smap-sub">가로 = 평소 언급, 세로 = 지금 언급(24시간, 둘 다 로그). ×3 곡선 위 색칠한 영역에 들어오면 신호입니다.
-        {tempBase() ? " 이력이 7일 미만이라 평소 = 24시간 전 값입니다." : ""}</p>
+      <p class="smap-sub">가로 = 평소 언급, 세로 = 지금 언급(24시간, 둘 다 로그). 색칠한 영역은 평소의 3배를 넘은 곳 — 등급(관찰·급증·강)은 배수에 최소 언급 수와 증가량 조건까지 맞아야 붙습니다.
+        {tempBase() ? " 평소 기준을 낼 시간 스냅샷이 부족해 평소 = 24시간 전 값입니다." : ""}</p>
       <div class="smap-split">
         <section class="smap-left" ref={wrap}>
           <Show when={hist() && n() > 0 && scale()} fallback={
@@ -401,7 +419,7 @@ export default function SignalMap(props: {
             </div>
           }>
             <svg class="smap-svg" viewBox={`0 0 ${box().W} ${box().H}`} width={box().W} height={box().H}
-              role="img" aria-label="평소 대비 지금 레딧 언급 지도">
+              role="group" aria-label="평소 대비 지금 레딧 언급 지도">
               <g>
                 <For each={statics()!.xt}>{(v) => <>
                   <line class="grid" x1={scale()!.x(v)} x2={scale()!.x(v)} y1={scale()!.Y1} y2={scale()!.Y0} />
@@ -439,7 +457,9 @@ export default function SignalMap(props: {
                 <For each={hist()!.tickers}>{(tk) => {
                   const d = () => draw().get(tk);
                   return <Show when={d()}>
-                    <g class="pt-g" onClick={() => choose(tk)} style={{ opacity: d()!.op }}>
+                    <g class="pt-g" onClick={() => choose(tk)} style={{ opacity: d()!.op }}
+                      tabindex="0" role="button" aria-label={`${tk} 상세`}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(tk); } }}>
                       <circle class="hit" cx={d()!.p[0]} cy={d()!.p[1]} r={Math.max(d()!.r, 11)} />
                       <circle classList={{ pt: true, q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r}>
                         <title>{tk}</title>
@@ -465,7 +485,7 @@ export default function SignalMap(props: {
           <h3><span>{atNow() ? "지금 신호" : `${at()?.hm ?? ""} 신호`}</span><span class="cnt">{hist() ? `${list().length}종목` : ""}</span></h3>
           <ul class="smap-rows">
             <Show when={list().length} fallback={
-              <li class="smap-none">{hist() && n() ? "이 시각엔 ×3 을 넘은 종목이 없습니다" : ""}</li>
+              <li class="smap-none">{hist() && n() ? "이 시각엔 강·급증 종목이 없습니다" : ""}</li>
             }>
               <For each={listTk()}>{(tk) => {
                 const it = () => listBy().get(tk)!, inf = () => info().get(tk);
@@ -504,7 +524,7 @@ export default function SignalMap(props: {
               <div class="cap">실선 지금 언급 · 점선 평소 · 점점선 ×3 기준 — 최근 {base()?.frames.length ?? 0}시간{lives().length ? " + 실시간" : ""}</div>
               <div class="px">
                 <span class="lbl">{atNow() ? "가격(참고)" : "지금 가격(참고)"}</span>
-                <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">{det()!.inf ? "시세 없음 — 상세 차트에서 확인" : "신호 목록 밖 — 상세 차트에서 확인"}</span>}>
+                <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">{det()!.inf ? "시세 없음 — 상세 차트에서 확인" : `${props.sigNote?.() || "신호 목록 밖"} — 상세 차트에서 확인`}</span>}>
                   <b>{fmtPrice(det()!.inf!.price!)}</b>
                   <Show when={det()!.inf!.price_session && det()!.inf!.price_session !== "regular"}>
                     <span class="sig-flag">{SESSION_TAG[det()!.inf!.price_session!]}</span></Show>

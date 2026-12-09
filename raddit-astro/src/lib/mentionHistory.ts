@@ -57,9 +57,10 @@ export function buildMentionHistory(
   const maxTickers = opts.maxTickers ?? HISTORY_MAP.MAX_TICKERS;
   const minPeak = opts.minPeak ?? HISTORY_MAP.MIN_PEAK;
 
+  // 최신 기준 nFrames 시간 안에서 최대 nFrames 개 — 수집 공백이 있으면 72개보다 적다(공백을 메우지 않는다)
   const frames = (db.prepare(
-    "SELECT DISTINCT ts FROM mention_snap ORDER BY ts DESC LIMIT ?",
-  ).all(nFrames) as Array<{ ts: number }>).map(r => Number(r.ts)).reverse();
+    "SELECT DISTINCT ts FROM mention_snap WHERE ts > (SELECT MAX(ts) FROM mention_snap) - ? ORDER BY ts DESC LIMIT ?",
+  ).all(nFrames * 3600, nFrames) as Array<{ ts: number }>).map(r => Number(r.ts)).reverse();
   if (!frames.length) return emptyHistory();
   const first = frames[0], last = frames[frames.length - 1];
 

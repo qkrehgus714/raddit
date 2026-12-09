@@ -109,3 +109,28 @@ export function withLive(h: MentionHistory, lives: LiveSnap[]): MentionHistory {
   }
   return out;
 }
+
+/**
+ * 이력을 바꿔 넣을 때 보던 시각 유지 — 옛 배열의 pos 가 가리키던 ts 를 새 배열에서 찾는다.
+ * 같은 ts 가 없으면(창 밖으로 밀림·수집 공백) 가장 가까운 시각.
+ */
+export function remapPos(oldFrames: number[], newFrames: number[], pos: number): number {
+  if (!oldFrames.length || !newFrames.length) return 0;
+  const i = Math.min(oldFrames.length - 1, Math.max(0, Math.round(pos))), t = oldFrames[i];
+  const j = newFrames.indexOf(t);
+  if (j >= 0) return Math.min(newFrames.length - 1, Math.max(0, j + (pos - i)));
+  let best = 0;
+  for (let k = 1; k < newFrames.length; k++) if (Math.abs(newFrames[k] - t) < Math.abs(newFrames[best] - t)) best = k;
+  return best;
+}
+
+/** 실시간 스냅샷 두 개가 지도에 그릴 값(언급·기준선·순위·등급)이 모두 같은가 */
+export function sameLive(a: LiveSnap, b: LiveSnap): boolean {
+  const ka = Object.keys(a.m), kb = Object.keys(b.m);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    const x = a.m[k], y = b.m[k];
+    if (!y || x.length !== y.length || x.some((v, i) => v !== y[i])) return false;
+  }
+  return true;
+}

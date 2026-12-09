@@ -47,6 +47,15 @@ describe("buildMentionHistory", () => {
     expect(buildMentionHistory(db).frames).toEqual([T0, T0 + H, T0 + 3 * H]);
   });
 
+  it("수집 공백이 있어도 최신 기준 72시간 밖 프레임은 넣지 않는다", () => {
+    const db = getDb()!;
+    for (const i of [0, 10, 30, 80, 100]) saveMentionSnap(db, T0 + i * H, [it_("AAA", 6, 1)]);
+    // 100 − 72 = 28 시각 이후만 (정확히 72시간 전은 73번째 칸이라 뺀다)
+    expect(buildMentionHistory(db).frames).toEqual([T0 + 30 * H, T0 + 80 * H, T0 + 100 * H]);
+    saveMentionSnap(getDb()!, T0 + 172 * H, [it_("AAA", 6, 1)]);
+    expect(buildMentionHistory(db).frames).toEqual([T0 + 172 * H]);
+  });
+
   it("7일 창 스냅샷이 48개 미만이면 평소 = mentions_24h_ago", () => {
     const db = seed(10, () => [it_("AAA", 20, 4)]);
     const h = buildMentionHistory(db);
