@@ -68,6 +68,8 @@ export default function SignalMap(props: {
   const [now, setNow] = createSignal(0);
   const [ripples, setRipples] = createSignal<Array<{ id: number; tk: string; t0: number }>>([]);
   const [flash, setFlash] = createSignal<Set<string>>(new Set());
+  /** 자동으로 최신 시각까지 움직이는 중(정시·실시간 한 칸 이동) — 이동 중에도 '지금'으로 본다 */
+  const [toNow, setToNow] = createSignal(false);
   let countT0 = -1e9, countFrom = -1;
 
   // ── rAF 루프: 재생 중이거나 파동·카운트업이 남아 있을 때만 돈다
@@ -107,7 +109,7 @@ export default function SignalMap(props: {
         // 데이터와 위치를 한 번에 바꾼다 — 따로 바꾸면 중간에 엉뚱한 시각(0번)의 목록이 잠깐 계산된다
         batch(() => {
           setBase(d);
-          if (animate) setPs({ ...s, pos: last - 1, playing: true, follow: false });
+          if (animate) { setPs({ ...s, pos: last - 1, playing: true, follow: false }); setToNow(true); }
           else if (s.follow || !old) setPs({ ...s, pos: last, playing: false, follow: true });
           else setPs({ ...s, pos: Math.max(0, Math.min(last, s.pos - slid)) });
         });
@@ -132,7 +134,7 @@ export default function SignalMap(props: {
     const nn = withLive(b, next).frames.length;
     if (nn <= (hist()?.frames.length ?? 0) && !cur) return; // 정시 이력보다 오래된 값
     if (s.follow && !s.playing && !s.reduced && nn > 1) {
-      batch(() => { setLives(next); setPs({ ...s, pos: nn - 2, playing: true, follow: false }); });
+      batch(() => { setLives(next); setPs({ ...s, pos: nn - 2, playing: true, follow: false }); setToNow(true); });
       kick();
     } else {
       batch(() => { setLives([d]); if (s.follow) setPs({ ...s, pos: Math.max(0, withLive(b, [d]).frames.length - 1) }); });
@@ -314,14 +316,19 @@ export default function SignalMap(props: {
   // ── 컨트롤
   const togglePlay = () => {
     const s = ps(); if (s.reduced || n() < 2) return;
+    setToNow(false);
     if (s.playing) return setPs({ ...s, playing: false });
     setPs({ ...s, playing: true, pos: s.pos >= last() ? 0 : s.pos, follow: false });
     kick();
   };
   const seek = (v: number) => {
+    setToNow(false);
     const s = ps(), pos = s.reduced ? Math.round(v) : v;
     setPs({ ...s, pos, playing: false, follow: pos >= last() });
   };
+  /** 지금 시각을 보고 있나 — 단계·현재 가격처럼 '지금'에만 맞는 값을 보일지 */
+  const atNow = () => ps().follow || toNow();
+  createEffect(() => { if (ps().follow && toNow()) setToNow(false); });
   const toLatest = () => setPs({ ...ps(), pos: last(), playing: false, follow: true });
 
   const pick = (tk: string): MapPick => {
@@ -455,7 +462,7 @@ export default function SignalMap(props: {
         </section>
 
         <aside class="smap-right">
-          <h3><span>{ps().follow ? "지금 신호" : `${at()?.hm ?? ""} 신호`}</span><span class="cnt">{hist() ? `${list().length}종목` : ""}</span></h3>
+          <h3><span>{atNow() ? "지금 신호" : `${at()?.hm ?? ""} 신호`}</span><span class="cnt">{hist() ? `${list().length}종목` : ""}</span></h3>
           <ul class="smap-rows">
             <Show when={list().length} fallback={
               <li class="smap-none">{hist() && n() ? "이 시각엔 ×3 을 넘은 종목이 없습니다" : ""}</li>
@@ -468,7 +475,7 @@ export default function SignalMap(props: {
                     <button type="button" classList={{ sel: sel() === tk }} onClick={() => choose(tk)}>
                       <span class="t">{tk}</span>
                       <span class="m">{Math.round(c().m)}회 · 평소 {fmtB(it().b)}<span class="lv">{LV_KO[it().level]}</span>
-                        <Show when={inf() && ps().follow}><span class="st" title={STAGE_DESC[inf()!.stage]}>{STAGE_NAME[inf()!.stage]}</span></Show></span>
+                        <Show when={inf() && atNow()}><span class="st" title={STAGE_DESC[inf()!.stage]}>{STAGE_NAME[inf()!.stage]}</span></Show></span>
                       <span class="x">×{c().ratio.toFixed(1)}</span>
                     </button>
                   </li>
@@ -488,7 +495,7 @@ export default function SignalMap(props: {
               <div class="cap">{det()!.p.m != null
                 ? `지금 ${det()!.p.m}회 · 평소 ${fmtB(det()!.p.b!)}회${det()!.p.rank != null ? ` · 레딧 ${det()!.p.rank}위` : ""}${det()!.lv ? ` · ${LV_KO[det()!.lv!]}` : ""}`
                 : "이 시각엔 레딧 언급 목록 밖"}
-                <Show when={det()!.inf && ps().follow}>{" · "}<span title={STAGE_DESC[det()!.inf!.stage]}>{STAGE_NAME[det()!.inf!.stage]}</span></Show>
+                <Show when={det()!.inf && atNow()}>{" · "}<span title={STAGE_DESC[det()!.inf!.stage]}>{STAGE_NAME[det()!.inf!.stage]}</span></Show>
               </div>
               <svg class="spark" viewBox="0 0 360 110" aria-label={`${det()!.tk} 72시간 언급`}>
                 <path class="ln-k" d={det()!.sp.k} /><path class="ln-b" d={det()!.sp.b} /><path class="ln-m" d={det()!.sp.m} />
@@ -496,7 +503,7 @@ export default function SignalMap(props: {
               </svg>
               <div class="cap">실선 지금 언급 · 점선 평소 · 점점선 ×3 기준 — 최근 {base()?.frames.length ?? 0}시간{lives().length ? " + 실시간" : ""}</div>
               <div class="px">
-                <span class="lbl">{ps().follow ? "가격(참고)" : "지금 가격(참고)"}</span>
+                <span class="lbl">{atNow() ? "가격(참고)" : "지금 가격(참고)"}</span>
                 <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">{det()!.inf ? "시세 없음 — 상세 차트에서 확인" : "신호 목록 밖 — 상세 차트에서 확인"}</span>}>
                   <b>{fmtPrice(det()!.inf!.price!)}</b>
                   <Show when={det()!.inf!.price_session && det()!.inf!.price_session !== "regular"}>
