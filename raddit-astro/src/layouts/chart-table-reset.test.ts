@@ -20,4 +20,13 @@ describe("차트 컨테이너의 내부 table 리셋", () => {
   it.each([".chart-canvas", ".mini-chart"])("%s 안의 td 는 패딩 0", (container) => {
     expect(selectorsFor(/padding:\s*0;/)).toContain(`${container} td`);
   });
+  // 리셋(.mini-chart table, 명시도 0-1-1)이 이기려면 table 에 0 이 아닌 min-width 를 주는 규칙이
+  // 그보다 약해야 한다. lightweight-charts 내부 table 에는 class 가 없으므로, 목록 표 전용
+  // class(list-table·sig-table)로 한정된 규칙과 맨 `table`(0-0-1)만 허용한다.
+  it("table 에 0 이 아닌 min-width 를 주는 규칙은 리셋보다 약하거나 목록 표 전용이다", () => {
+    const offenders = selectorsFor(/min-width:(?!\s*0[;\s}])/)
+      .filter((s) => /(^|[\s>+~])table\b/.test(s))
+      .filter((s) => s !== "table" && !/table\.(list-table|sig-table)\b/.test(s));
+    expect(offenders).toEqual([]);
+  });
 });
