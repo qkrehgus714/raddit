@@ -10,13 +10,20 @@ WorkingDirectory=/opt/raddit-%i/web
 # WEB_PORT·RPC_PORT 등 환경별 값과 비밀값
 EnvironmentFile=/etc/raddit/%i.env
 Environment=HOST=127.0.0.1 NODE_ENV=production
-Environment=NODE_OPTIONS=--max-old-space-size=256
+# JS 힙 상한. 실측(12-09, 기동 24h) 힙 사용 21MB·전체 30MB — 6배 여유. 힙 밖(코드·네이티브)
+# 몫을 남겨 힙이 차기 전에 MemoryHigh 스로틀부터 걸리지 않게 한다 (#170)
+Environment=NODE_OPTIONS=--max-old-space-size=192
 ExecStart=/bin/sh -c 'PORT=$WEB_PORT exec /usr/bin/node ./dist/server/entry.mjs'
 Restart=always
 RestartSec=5
-# 같은 서버의 다른 서비스를 보호: 넘치면 raddit 쪽만 죽는다
-MemoryHigh=300M
-MemoryMax=380M
+# 같은 서버의 다른 서비스를 보호: 넘치면 raddit 쪽만 죽는다 (#170).
+# - MemoryMax 는 RAM 만 막는다. 스왑 상한이 없으면 초과분이 스왑으로 끝없이 샌다
+#   (prod 가 RAM 179MB + 스왑 522MB 까지 불었다).
+# - MemoryHigh 는 두지 않는다. 스왑 상한이 찬 뒤 MemoryHigh~MemoryMax 사이에서는 커널이
+#   죽이지 않고 스로틀로 멈춰 세워 사이트가 먹통이 된다(서버 systemd 255 에서 재현).
+#   상한이 없으면 RAM+스왑을 다 쓴 순간 OOM 으로 이 서비스만 죽고 Restart=always 가 다시 띄운다.
+MemoryMax=384M
+MemorySwapMax=192M
 
 [Install]
 WantedBy=multi-user.target
