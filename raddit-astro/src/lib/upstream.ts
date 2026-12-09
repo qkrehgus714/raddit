@@ -907,9 +907,9 @@ function periodLabel(f: FactPick | null): string | null {
   const ym = f.end.slice(0, 7);
   if (f.annual) return `연간 · ${ym} 결산`;
   if (f.start) {
-    const [sy, sm] = f.start.split("-").map(Number);
-    const [ey, em, ed] = f.end.split("-").map(Number);
-    const months = (ey - sy) * 12 + (em - sm) + (ed >= 15 ? 1 : 0);
+    // 일수로 센다 — 52·53주 회계(06-28~09-26 등)는 달 경계와 안 맞아 월 차이로 세면 4개월이 된다
+    const days = (Date.parse(`${f.end}T00:00:00Z`) - Date.parse(`${f.start}T00:00:00Z`)) / 86_400_000 + 1;
+    const months = Math.round(days / 30.4375);
     if (months > 0) return `${months}개월 · ~${ym}`;
   }
   return `~${ym}`;
