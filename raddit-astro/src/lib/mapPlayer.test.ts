@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advance, crossings, interp, mergeUpdate, nextFetchDelay, withLive, type LiveSnap, type PlayerState } from "./mapPlayer";
+import { advance, crossings, remapPos, sameLive, interp, mergeUpdate, nextFetchDelay, withLive, type LiveSnap, type PlayerState } from "./mapPlayer";
 import type { MentionHistory } from "./mentionHistory";
 
 const S = (o: Partial<PlayerState> = {}): PlayerState => ({ pos: 0, playing: true, speed: 1, reduced: false, follow: false, ...o });
@@ -132,5 +132,33 @@ describe("withLive", () => {
     withLive(b, [live(7500, { AAA: [30, 2, 1, "s"] })]);
     expect(b.frames).toEqual([3600, 7200]);
     expect(b.m.AAA).toEqual([10, 20]);
+  });
+});
+
+describe("remapPos", () => {
+  const H = 3600;
+  it("이력이 바뀌어도 보던 시각을 그대로 가리킨다", () => {
+    expect(remapPos([0, H, 2 * H, 3 * H], [H, 2 * H, 3 * H, 4 * H], 2)).toBe(1);
+    expect(remapPos([0, H, 2 * H], [0, H, 2 * H], 1.4)).toBe(1.4);
+    // 두 칸 건너뛴 교체(jump)도 같은 ts 를 찾는다
+    expect(remapPos([0, H, 2 * H, 3 * H], [2 * H, 3 * H, 4 * H, 5 * H], 3)).toBe(1);
+  });
+  it("보던 시각이 창 밖으로 밀렸으면 가장 가까운 시각", () => {
+    expect(remapPos([0, H, 2 * H], [2 * H, 3 * H, 4 * H], 0)).toBe(0);
+    expect(remapPos([0, 5 * H], [0, 2 * H, 4 * H, 6 * H], 1)).toBe(2);
+  });
+  it("빈 배열이면 0", () => {
+    expect(remapPos([], [0, H], 0)).toBe(0);
+    expect(remapPos([0, H], [], 1)).toBe(0);
+  });
+});
+
+describe("sameLive", () => {
+  it("언급·기준선·순위·등급 중 하나라도 다르면 다르다", () => {
+    const a = { ts: 1, changed_at: 1, m: { A: [5, 1, 3, "w"] as [number, number, number | null, string] } };
+    expect(sameLive(a, { ...a, ts: 2 })).toBe(true);
+    expect(sameLive(a, { ...a, m: { A: [5, 1.5, 3, "w"] } })).toBe(false);
+    expect(sameLive(a, { ...a, m: { A: [5, 1, 3, "s"] } })).toBe(false);
+    expect(sameLive(a, { ...a, m: { ...a.m, B: [5, 1, 3, "-"] } })).toBe(false);
   });
 });

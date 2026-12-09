@@ -622,7 +622,7 @@ export default function Dashboard() {
   const openFromMap = (p: MapPick, inf: MapSigInfo | null) => {
     const row = sigRows().find(r => r.ticker === p.ticker);
     const reddit = p.m != null && p.b != null && p.ratio != null
-      ? `레딧 24시간(${p.at}): 언급 ${p.m}회 · 평소 ${p.b.toFixed(1)}회 · ×${p.ratio.toFixed(1)}${p.rank != null ? ` · 레딧 ${p.rank}위` : ""}${row ? ` · ${STAGE_NAME[row.stage]}` : ""}`
+      ? `레딧 24시간(${p.at}): 언급 ${p.m}회 · 평소 ${p.b.toFixed(1)}회 · ×${p.ratio.toFixed(1)}${p.rank != null ? ` · 레딧 ${p.rank}위` : ""}${row ? (p.now ? ` · ${STAGE_NAME[row.stage]}` : ` (현재 단계: ${STAGE_NAME[row.stage]})`) : ""}`
       : "이 시각 레딧 언급 상위 목록에 없는 종목";
     openDetail(p.ticker, (row?.name ?? inf?.name) ?? undefined,
       { reddit, price: row?.price ?? null, session: row?.price_session ?? null, regular: row?.regular_price ?? null });
@@ -1183,7 +1183,8 @@ export default function Dashboard() {
           <div class="sig-wrap">
             <p class="sig-note">레딧 언급이 평소보다 급증한 종목입니다. 과거 데이터상 가격 예측력은 확인되지 않았습니다.
               {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span></> : null}</p>
-            <SignalMap signals={sigRows} onOpen={openFromMap} />
+            <SignalMap signals={sigRows} onOpen={openFromMap}
+              sigNote={() => (sigErr() ? "신호 조회 실패" : sigLoading() && !sigRows().length ? "신호 불러오는 중" : "")} />
 
             <div class="sig-unrel">
               <button type="button" class="sig-unrel-btn" aria-expanded={unrelOpen()} onClick={() => setUnrelOpen(!unrelOpen())}
