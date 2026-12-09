@@ -805,10 +805,10 @@ export default function Dashboard() {
     autoRangeTicker = autoRange ? ticker : null;
     setDlgName((d && d.name) || fallbackName || "");
     setDlgPrice(d && d.price != null ? fmtPrice(d.price) : "");
-    setDlgChgHtml(d && d.chg != null
+    // 장외 배지(#111)는 정규장 등락률이 없어도(spark 전일 종가 결손) 단독으로 보여 준다
+    setDlgChgHtml((d && d.chg != null
       ? `<span class="pill ${d.chg > 0 ? "up" : d.chg < 0 ? "down" : "flat"}">${(d.chg > 0 ? "+" : "") + d.chg.toFixed(2)}%</span>`
-        + extChgHtml(d)
-      : "");
+      : "") + (d ? extChgHtml(d) : ""));
     setDlgExtPrice(ctx && ctx.price != null && ctx.session && ctx.session !== "regular"
       ? `${SESSION_TAG[ctx.session]} ${fmtPrice(ctx.price)} (참고)` : "");
     setDlgRatio(ctx?.ratio ?? null);

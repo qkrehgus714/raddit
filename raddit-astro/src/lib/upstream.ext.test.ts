@@ -1,15 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { attachBidAskBatch, parseExtQuote, type MentionItem } from "./upstream";
+import { attachBidAskBatch, parseExtQuote, type MentionItem, type YahooExtQuoteFields } from "./upstream";
 
-/** fc.yahoo.com(쿠키) → getcrumb → v7/quote 순서를 URL로 분기하는 fetch 스텁. */
-function stubYahoo(quoteResult: any[]): void {
+type QuoteFixture = YahooExtQuoteFields & { symbol: string; bidSize?: number; askSize?: number };
+
+/**
+ * fc.yahoo.com(쿠키) → getcrumb → v7/quote 순서를 URL로 분기하는 fetch 스텁.
+ * quoteStatuses 를 주면 n 번째 v7/quote 호출이 그 상태 코드로 응답한다(없으면 200). 호출 수를 돌려준다.
+ */
+function stubYahoo(quoteResult: QuoteFixture[], quoteStatuses: number[] = []): { quoteCalls: () => number } {
+  let calls = 0;
   vi.stubGlobal("fetch", async (url: string) => {
     if (url.includes("fc.yahoo.com")) {
       return new Response("", { headers: { "set-cookie": "A1=x; Path=/" } });
     }
     if (url.includes("getcrumb")) return new Response("crumb123");
+    const status = quoteStatuses[calls++] ?? 200;
+    if (status !== 200) return new Response("", { status });
     return new Response(JSON.stringify({ quoteResponse: { result: quoteResult } }));
   });
+  return { quoteCalls: () => calls };
 }
 
 function itemWithQuote(ticker: string, price: number): MentionItem {
@@ -90,6 +99,20 @@ describe("attachBidAskBatch 장외 시세 부착", () => {
     await attachBidAskBatch(items);
 
     expect(items[0].quote).toMatchObject({ market_state: "REGULAR", ext_price: null, ext_change_pct: null });
+  });
+
+  it("crumb 만료(401) 후 재시도에 성공하면 장외 시세도 부착한다", async () => {
+    const stub = stubYahoo([{
+      symbol: "TSLA", bidSize: 1, askSize: 1,
+      marketState: "POST", regularMarketPrice: 307.44,
+      postMarketPrice: 306.86, postMarketChangePercent: -0.18866025,
+    }], [401]);
+    const items = [itemWithQuote("TSLA", 307.44)];
+
+    await attachBidAskBatch(items);
+
+    expect(stub.quoteCalls()).toBe(2); // 401 한 번 + 재시도 한 번
+    expect(items[0].quote).toMatchObject({ market_state: "POST", ext_price: 306.86, ext_change_pct: -0.1887 });
   });
 
   it("spark 실패로 quote가 없는 종목은 건너뛴다", async () => {

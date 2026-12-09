@@ -251,7 +251,17 @@ export interface ExtQuote {
  * 필드가 아예 없어 장외 등락을 표현할 방법이 없으므로, 이미 호가잔량 조회로
  * v7/quote를 부르고 있는 경로에서 장외 필드를 함께 뽑아 쓴다 (추가 요청 0).
  */
-export function parseExtQuote(q: any): ExtQuote {
+/** parseExtQuote 가 읽는 v7/quote 필드. 야후가 빼먹는 일이 잦아 전부 선택이다. */
+export interface YahooExtQuoteFields {
+  marketState?: string | null;
+  regularMarketPrice?: number | null;
+  preMarketPrice?: number | null;
+  preMarketChangePercent?: number | null;
+  postMarketPrice?: number | null;
+  postMarketChangePercent?: number | null;
+}
+
+export function parseExtQuote(q: YahooExtQuoteFields): ExtQuote {
   const state: string | null = q.marketState ?? null;
   const pre = state === "PRE";
   const post = ["POST", "POSTPOST", "CLOSED"].includes(state ?? "");
