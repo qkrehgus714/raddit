@@ -1362,7 +1362,8 @@ export default function Dashboard() {
                     <span class="l1"><span class="rk">{d.rank}</span><span class="tk">{d.ticker}</span><span class="nm">{d.name || ""}</span></span>
                     <span class="r1">언급 {d.mentions} <span class="mdelta">{delta}</span></span>
                     <span class="l2">{d.price != null ? "$" + d.price.toFixed(2) : "-"}
-                      <Show when={d.chg != null}><span class={pctClass(d.chg)}>{(d.chg > 0 ? "+" : "") + d.chg.toFixed(1)}%</span></Show></span>
+                      <Show when={d.chg != null}><span class={pctClass(d.chg)}>{(d.chg > 0 ? "+" : "") + d.chg.toFixed(1)}%</span></Show>
+                      <Show when={extChgHtml(d)}>{(h) => <span innerHTML={h()}></span>}</Show></span>
                     <span class="r2"><span class={`pill ${mv.cls === "new" ? "new" : "mv"}`} title="24시간 전 대비 순위변동">{mv.txt}</span></span>
                     <span class="l3"><span>업보트 {d.upvotes}</span><span>거래량 {fmtVol(d.vol)}</span>
                       <Show when={d.bidAskPct != null}><span class="bidask-mini" title={(d.bidAskTotal ?? 0) < 100 ? "호가잔량 얕음 — 참고용" : ""}>호가 매수 {d.bidAskPct!.toFixed(0)}%</span></Show></span>
