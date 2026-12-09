@@ -4,6 +4,7 @@
  * Astro 마이그레이션: Next.js fetch revalidate → 순수 fetch.
  * 캐싱은 인메모리 TTL (lib/cache.ts)이 담당.
  */
+import { decodeEntities } from "./format";
 import type { Point } from "./indicators";
 import { RANGE_SPEC } from "./indicators";
 import { TtlCache } from "./cache";
@@ -113,6 +114,8 @@ async function fetchMentionsUncached(filter: string, market: "stocks" | "crypto"
   if (market === "crypto") {
     for (const r of results) r.ticker = apeWisdomCryptoTicker(r.ticker);
   }
+  // name 은 HTML 엔티티가 이스케이프된 채로 온다(S&amp;P) — 목록·신호·상세 모두 여기서 한 번 푼다
+  for (const r of results) if (r.name) r.name = decodeEntities(r.name);
   results.sort((a, b) => b.mentions - a.mentions);
   return { items: results, missingPages };
 }
