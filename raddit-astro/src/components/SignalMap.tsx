@@ -12,7 +12,7 @@
  */
 import { batch, createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from "solid-js";
 import type { MentionHistory } from "../lib/mentionHistory";
-import { advance, crossings, interp, mergeUpdate, nextFetchDelay, type PlayerState, type Speed } from "../lib/mapPlayer";
+import { advance, crossings, interp, mergeUpdate, nextFetchDelay, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
 import {
   domainOf, endAnchored, labelCap, levelAt, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths,
   type Box, type ListItem,
@@ -33,7 +33,7 @@ export function kstLabel(ts: number): { day: string; hm: string } {
   const d = new Date((ts + 9 * 3600) * 1000);
   return {
     day: `${d.getUTCMonth() + 1}/${d.getUTCDate()} (${"일월화수목금토"[d.getUTCDay()]})`,
-    hm: String(d.getUTCHours()).padStart(2, "0") + ":00",
+    hm: String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0"),
   };
 }
 const fmtB = (b: number) => (b < 0.05 ? "0" : b < 10 ? b.toFixed(1) : b.toFixed(0));
@@ -42,12 +42,21 @@ const TRAIL = 6;          // 꼬리: 최근 6시간
 const RIPPLE_MS = 1100;
 const COUNT_MS = 600;
 const FLASH_MS = 1200;
+/** 실시간 점 재조회 간격 — 서버 폴러(장중 90초)가 값을 바꾸는 주기보다 짧게 */
+const LIVE_MS = 60_000;
+const hms = (ts: number) => new Date((ts + 9 * 3600) * 1000).toISOString().slice(11, 19);
 
 export default function SignalMap(props: {
   signals: () => MapSigInfo[];
   onOpen: (pick: MapPick, info: MapSigInfo | null) => void;
 }) {
-  const [hist, setHist] = createSignal<MentionHistory | null>(null);
+  /** 시간별 이력(/api/mention-history) */
+  const [base, setBase] = createSignal<MentionHistory | null>(null);
+  /** 실시간 스냅샷(/api/mention-live) — 평소엔 1개, 이동 애니메이션 동안 직전 것까지 2개 */
+  const [lives, setLives] = createSignal<LiveSnap[]>([]);
+  const [liveInfo, setLiveInfo] = createSignal<{ checked: number; changed: number; poll: number } | null>(null);
+  /** 화면에 그리는 데이터 = 이력 + 실시간 프레임 */
+  const hist = createMemo(() => { const b = base(); return b ? withLive(b, lives()) : null; });
   const [err, setErr] = createSignal("");
   const [W, setW] = createSignal(0);
   const [sel, setSel] = createSignal<string | null>(null);
@@ -83,19 +92,21 @@ export default function SignalMap(props: {
     fetch("/api/mention-history", { signal: AbortSignal.timeout(30000), cache: "no-cache" })
       .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d: MentionHistory) => {
-        const old = hist(), u = mergeUpdate(old, d), s = ps();
+        // 새 정시 프레임 여부는 이력끼리 비교한다(실시간 프레임이 더 최근이어도 이력은 바꿔 넣어야 한다)
+        const old = base(), u = mergeUpdate(old, d), s = ps();
         setErr("");
         if (u.step === "none") {
           // 수집이 늦었을 수 있다 — 10분 뒤 두 번까지 다시
           return schedule(retry < 2 ? 10 * 60_000 : nextFetchDelay(Date.now()), retry < 2 ? retry + 1 : 0);
         }
-        const nn = u.data.frames.length, last = nn - 1;
+        const nn = withLive(d, lives()).frames.length, last = nn - 1;
         // 72개 창이 밀렸으면 같은 시각을 계속 보도록 한 칸 당긴다
-        const slid = old && u.step === "one" && old.frames.length === nn ? 1 : 0;
+        const slid = old && u.step === "one" && old.frames.length === d.frames.length ? 1 : 0;
+        // 실시간 점이 이미 지금 위치에 있으면 정시 이력은 조용히 바꿔 넣는다(같은 값을 두 번 움직이지 않게)
+        const animate = u.step === "one" && !lives().length && s.follow && !s.playing && !s.reduced && nn > 1;
         // 데이터와 위치를 한 번에 바꾼다 — 따로 바꾸면 중간에 엉뚱한 시각(0번)의 목록이 잠깐 계산된다
-        const animate = u.step === "one" && s.follow && !s.playing && !s.reduced && nn > 1;
         batch(() => {
-          setHist(u.data);
+          setBase(d);
           if (animate) setPs({ ...s, pos: last - 1, playing: true, follow: false });
           else if (s.follow || !old) setPs({ ...s, pos: last, playing: false, follow: true });
           else setPs({ ...s, pos: Math.max(0, Math.min(last, s.pos - slid)) });
@@ -109,16 +120,56 @@ export default function SignalMap(props: {
       });
   };
 
+  // ── 실시간 점: 화면이 보이는 동안 LIVE_MS 마다 서버 폴러 결과를 받아, 값이 바뀌었으면 한 칸 이동
+  let liveTimer: ReturnType<typeof setTimeout> | undefined;
+  const applyLive = (d: LiveSnap) => {
+    if (!d.ts) return; // 서버가 막 재기동해 아직 계산 전
+    setLiveInfo({ checked: d.ts, changed: d.changed_at, poll: d.poll_s ?? 90 });
+    const b = base(), cur = lives()[lives().length - 1];
+    if (!b || (cur && (d.ts <= cur.ts || d.changed_at === cur.changed_at))) return;
+    const s = ps();
+    const next = cur ? [cur, d] : [d];
+    const nn = withLive(b, next).frames.length;
+    if (nn <= (hist()?.frames.length ?? 0) && !cur) return; // 정시 이력보다 오래된 값
+    if (s.follow && !s.playing && !s.reduced && nn > 1) {
+      batch(() => { setLives(next); setPs({ ...s, pos: nn - 2, playing: true, follow: false }); });
+      kick();
+    } else {
+      batch(() => { setLives([d]); if (s.follow) setPs({ ...s, pos: Math.max(0, withLive(b, [d]).frames.length - 1) }); });
+    }
+  };
+  const pollLive = () => {
+    clearTimeout(liveTimer);
+    if (typeof document === "undefined" || document.hidden) return;
+    fetch("/api/mention-live", { signal: AbortSignal.timeout(20000), cache: "no-cache" })
+      .then(r => (r.ok ? r.json() : null))
+      .then((d: LiveSnap | null) => { if (d) applyLive(d); })
+      .catch(() => {})
+      .finally(() => { if (!document.hidden) liveTimer = setTimeout(pollLive, LIVE_MS); });
+  };
+  // 이동이 끝나면 직전 실시간 프레임을 걷어 낸다(슬라이더 칸이 쌓이지 않게)
+  createEffect(() => {
+    const s = ps(), l = lives();
+    if (s.playing || !s.follow || l.length < 2) return;
+    batch(() => { setLives([l[l.length - 1]]); setPs({ ...ps(), pos: Math.max(0, (hist()?.frames.length ?? 1) - 1) }); });
+  });
+  // 이력이 처음 들어오면 실시간도 바로 한 번
+  let liveStarted = false;
+  createEffect(() => { if (base() && !liveStarted) { liveStarted = true; pollLive(); } });
+
   onMount(() => {
     load();
     const onRm = (e: MediaQueryListEvent) => setPs(advance({ ...ps(), reduced: e.matches }, 0, n()));
     rmq?.addEventListener("change", onRm);
-    const onVis = () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; lastT = 0; } else kick(); };
+    const onVis = () => {
+      if (document.hidden) { cancelAnimationFrame(raf); raf = 0; lastT = 0; clearTimeout(liveTimer); }
+      else { kick(); if (liveStarted) pollLive(); }
+    };
     document.addEventListener("visibilitychange", onVis);
     onCleanup(() => {
       rmq?.removeEventListener("change", onRm);
       document.removeEventListener("visibilitychange", onVis);
-      cancelAnimationFrame(raf); raf = 0; clearTimeout(timer);
+      cancelAnimationFrame(raf); raf = 0; clearTimeout(timer); clearTimeout(liveTimer);
     });
     const ro = new ResizeObserver(() => setW(Math.round(wrap.clientWidth)));
     ro.observe(wrap);
@@ -299,14 +350,20 @@ export default function SignalMap(props: {
   const sparkFor = (tk: string) => (spark()?.tk === tk ? spark()!.c : null);
 
   const at = () => (n() ? kstLabel(hist()!.frames[pos()]) : null);
-  const latest = () => (n() ? kstLabel(hist()!.frames[last()]) : null);
+  /** 지금 보는 프레임이 실시간(이력 뒤에 붙은 것)인가 */
+  const isLiveFrame = () => !!base() && pos() >= base()!.frames.length;
   const tempBase = () => n() > 0 && hist()!.baseline[pos()]?.[0] === "24h";
 
   return (
     <div class="smap">
       <div class="smap-head">
         <h2>레딧 언급 지도</h2>
-        <span class="smap-at">{latest() ? `최신 ${latest()!.day} ${latest()!.hm} KST · 1시간마다 갱신` : ""}</span>
+        <span class="smap-at">
+          <Show when={liveInfo()?.checked} fallback={"지도 이력 1시간 단위"}>
+            실시간 {hms(liveInfo()!.checked)} 확인 · 값 변경 {hms(liveInfo()!.changed).slice(0, 5)} ·
+            {" "}레딧 언급(ApeWisdom 24시간 누계)을 서버가 {liveInfo()!.poll >= 120 ? `${Math.round(liveInfo()!.poll / 60)}분` : `${liveInfo()!.poll}초`}마다 확인 · 지도 이력 1시간 단위
+          </Show>
+        </span>
       </div>
       <Show when={n() > 1}>
         <div class="smap-player">
@@ -316,7 +373,7 @@ export default function SignalMap(props: {
               <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1" width="3.5" height="12" fill="currentColor" /><rect x="8.5" y="1" width="3.5" height="12" fill="currentColor" /></svg>
             </Show>
           </button>
-          <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} KST</small></div>
+          <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} KST{isLiveFrame() ? " · 실시간" : ""}</small></div>
           <select class="spd" aria-label="재생 속도" disabled={ps().reduced} value={String(ps().speed)}
             onChange={(e) => setPs({ ...ps(), speed: Number(e.currentTarget.value) as Speed })}>
             <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
@@ -437,10 +494,10 @@ export default function SignalMap(props: {
                 <path class="ln-k" d={det()!.sp.k} /><path class="ln-b" d={det()!.sp.b} /><path class="ln-m" d={det()!.sp.m} />
                 <line class="head" x1={det()!.sp.sx(ps().pos)} x2={det()!.sp.sx(ps().pos)} y1="0" y2="110" />
               </svg>
-              <div class="cap">실선 지금 언급 · 점선 평소 · 점점선 ×3 기준 — 최근 {n()}시간</div>
+              <div class="cap">실선 지금 언급 · 점선 평소 · 점점선 ×3 기준 — 최근 {base()?.frames.length ?? 0}시간{lives().length ? " + 실시간" : ""}</div>
               <div class="px">
                 <span class="lbl">{ps().follow ? "가격(참고)" : "지금 가격(참고)"}</span>
-                <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">신호 목록 밖 — 상세 차트에서 확인</span>}>
+                <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">{det()!.inf ? "시세 없음 — 상세 차트에서 확인" : "신호 목록 밖 — 상세 차트에서 확인"}</span>}>
                   <b>{fmtPrice(det()!.inf!.price!)}</b>
                   <Show when={det()!.inf!.price_session && det()!.inf!.price_session !== "regular"}>
                     <span class="sig-flag">{SESSION_TAG[det()!.inf!.price_session!]}</span></Show>

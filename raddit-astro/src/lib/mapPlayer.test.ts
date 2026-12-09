@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advance, crossings, interp, mergeUpdate, nextFetchDelay, type PlayerState } from "./mapPlayer";
+import { advance, crossings, interp, mergeUpdate, nextFetchDelay, withLive, type LiveSnap, type PlayerState } from "./mapPlayer";
 import type { MentionHistory } from "./mentionHistory";
 
 const S = (o: Partial<PlayerState> = {}): PlayerState => ({ pos: 0, playing: true, speed: 1, reduced: false, follow: false, ...o });
@@ -88,5 +88,49 @@ describe("nextFetchDelay", () => {
     const t = Date.UTC(2026, 11, 9, 3, 10, 0); // 03:10
     expect(nextFetchDelay(t, 6)).toBe(56 * 60_000); // 04:06
     expect(nextFetchDelay(Date.UTC(2026, 11, 9, 3, 2, 0), 6)).toBe(4 * 60_000); // 03:06
+  });
+});
+
+describe("withLive", () => {
+  const base = (): MentionHistory => ({
+    frames: [3600, 7200], baseline: [["7d", 60], ["7d", 61]], tickers: ["AAA", "BBB"],
+    m: { AAA: [10, 20], BBB: [5, null] }, b: { AAA: [2, 2], BBB: [1, null] }, r: { AAA: [3, 2], BBB: [9, null] },
+    lv: { AAA: "-u", BBB: "w-" }, K: 2,
+  });
+  const live = (ts: number, m: LiveSnap["m"]): LiveSnap => ({ ts, changed_at: ts, m });
+
+  it("이력 뒤에 실시간 프레임을 붙인다 (없는 종목은 null, 등급 '-')", () => {
+    const h = withLive(base(), [live(7500, { AAA: [30, 2.1, 1, "s"] })]);
+    expect(h.frames).toEqual([3600, 7200, 7500]);
+    expect(h.m.AAA).toEqual([10, 20, 30]);
+    expect(h.b.AAA).toEqual([2, 2, 2.1]);
+    expect(h.r.AAA).toEqual([3, 2, 1]);
+    expect(h.lv.AAA).toBe("-us");
+    expect(h.m.BBB).toEqual([5, null, null]);
+    expect(h.lv.BBB).toBe("w--");
+    expect(h.baseline[2]).toEqual(["7d", 61]);
+  });
+  it("이력에 없던 신호 종목은 새 종목으로 들어오고, 신호 아닌 낯선 종목은 넣지 않는다", () => {
+    const h = withLive(base(), [live(7500, { NEW: [12, 0, 5, "u"], ZZZ: [4, 1, 50, "-"] })]);
+    expect(h.tickers).toEqual(["AAA", "BBB", "NEW"]);
+    expect(h.m.NEW).toEqual([null, null, 12]);
+    expect(h.lv.NEW).toBe("--u");
+    expect(h.m.ZZZ).toBeUndefined();
+  });
+  it("이력 마지막보다 오래된 실시간은 버린다(정시 이력이 막 들어온 경우)", () => {
+    const b = base();
+    expect(withLive(b, [live(7200, {}), live(7000, {})])).toBe(b);
+  });
+  it("실시간 두 개면 둘 다 순서대로 붙는다(이동 애니메이션 시작점)", () => {
+    const h = withLive(base(), [live(7400, { AAA: [25, 2, 1, "u"] }), live(7500, { AAA: [30, 2, 1, "s"] })]);
+    expect(h.frames).toEqual([3600, 7200, 7400, 7500]);
+    expect(h.m.AAA).toEqual([10, 20, 25, 30]);
+    expect(crossings(h.lv, 2, 3)).toEqual([]); // u→s 는 새 진입 아님
+  });
+  it("원본을 바꾸지 않는다", () => {
+    const b = base();
+    withLive(b, [live(7500, { AAA: [30, 2, 1, "s"] })]);
+    expect(b.frames).toEqual([3600, 7200]);
+    expect(b.m.AAA).toEqual([10, 20]);
   });
 });

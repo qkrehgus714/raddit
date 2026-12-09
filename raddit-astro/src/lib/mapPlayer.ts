@@ -72,3 +72,40 @@ export function nextFetchDelay(nowMs: number, offsetMin = 5): number {
   const into = nowMs % H;
   return into < off ? off - into : H - into + off;
 }
+
+/** /api/mention-live 응답 — 신호 폴러가 마지막으로 계산한 [언급, 평소, 레딧 순위, 등급] */
+export interface LiveSnap {
+  ts: number;
+  changed_at: number;
+  m: Record<string, [number, number, number | null, string]>;
+  poll_s?: number;
+}
+
+/**
+ * 시간별 이력 뒤에 실시간 스냅샷을 프레임으로 붙인다(원본은 그대로).
+ * 이력 마지막 시각보다 새 것만 붙이고, 이력에 없던 종목은 신호·관찰일 때만 새로 넣는다.
+ * 두 개를 주면 둘 다 붙는다 — 직전 실시간 → 새 실시간 이동 애니메이션의 시작점.
+ */
+export function withLive(h: MentionHistory, lives: LiveSnap[]): MentionHistory {
+  const lastTs = h.frames[h.frames.length - 1] ?? -Infinity;
+  const add = lives.filter(l => l.ts > lastTs).sort((a, b) => a.ts - b.ts);
+  if (!add.length) return h;
+  const n = h.frames.length;
+  const extra = new Set<string>();
+  for (const l of add) for (const [tk, v] of Object.entries(l.m)) if (!h.m[tk] && v[3] !== "-") extra.add(tk);
+  const tickers = [...h.tickers, ...extra];
+  const out: MentionHistory = {
+    ...h,
+    frames: [...h.frames, ...add.map(l => l.ts)],
+    baseline: [...h.baseline, ...add.map(() => h.baseline[n - 1] ?? (["24h", 0] as ["24h", number]))],
+    tickers, m: {}, b: {}, r: {}, lv: {},
+  };
+  for (const tk of tickers) {
+    const pad = <T,>(arr: T[] | undefined) => arr ?? Array<T | null>(n).fill(null) as T[];
+    out.m[tk] = [...pad(h.m[tk]), ...add.map(l => l.m[tk]?.[0] ?? null)];
+    out.b[tk] = [...pad(h.b[tk]), ...add.map(l => l.m[tk]?.[1] ?? null)];
+    out.r[tk] = [...pad(h.r[tk]), ...add.map(l => l.m[tk]?.[2] ?? null)];
+    out.lv[tk] = (h.lv[tk] ?? "-".repeat(n)) + add.map(l => l.m[tk]?.[3] ?? "-").join("");
+  }
+  return out;
+}
