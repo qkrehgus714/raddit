@@ -326,3 +326,52 @@ export async function getShortData(ticker: string): Promise<ShortPayload> {
     ttlFor: v => (v.error || peekFinraShortMap() == null ? 60_000 : 12 * 3600_000),
   });
 }
+
+// ── 내부자 매매 (#91) ──
+
+const insiderCache = new TtlCache<InsiderPayload>(12 * 3600_000, 3600_000);
+
+export interface InsiderPayload {
+  ticker: string;
+  activity: up.InsiderActivity | null;
+  transactions: up.InsiderTransaction[];
+  error: string | null;
+  generated_at: string;
+}
+
+/**
+ * 업스트림 실패 시 대체할 직전 성공값 — 실패를 error payload 로 돌려주는 구조라 TtlCache 의
+ * stale-if-error 가 동작하지 않으므로 여기서 직접 붙든다. 키 수는 insiderCache 와 같은 상한.
+ */
+const insiderLastGood = new Map<string, { payload: InsiderPayload; at: number }>();
+const INSIDER_LAST_GOOD_MAX = 300;
+const INSIDER_LAST_GOOD_MS = 3 * 86400_000; // 사흘 넘은 값은 버리고 error 를 보인다
+
+/** 내부자 매매 6개월 요약 + 최근 거래 — getFundamentals 식 독립 캐시·장애 격리. */
+export async function getInsiderData(ticker: string): Promise<InsiderPayload> {
+  let fallback = false; // 이번 compute 가 실패 경로였는지 — 같은 호출의 ttlFor 가 읽는다
+  return insiderCache.getOrCompute(ticker, async () => {
+    try {
+      const { activity, transactions } = await up.fetchInsider(ticker);
+      const payload = { ticker, activity, transactions, error: null, generated_at: kstTime() };
+      insiderLastGood.delete(ticker);
+      insiderLastGood.set(ticker, { payload, at: Date.now() });
+      if (insiderLastGood.size > INSIDER_LAST_GOOD_MAX) {
+        insiderLastGood.delete(insiderLastGood.keys().next().value!);
+      }
+      fallback = false;
+      return payload;
+    } catch (e: any) {
+      const prev = insiderLastGood.get(ticker);
+      fallback = true;
+      // 대체값을 쓰면 insiderCache 에 다시 들어가므로 여기서도 최근 순으로 올려 두 저장소의
+      // 밀려나는 순서를 맞춘다 (성공 시각 at 은 그대로 — 사흘 상한은 실제 성공 기준)
+      if (prev) { insiderLastGood.delete(ticker); insiderLastGood.set(ticker, prev); }
+      if (prev && Date.now() - prev.at < INSIDER_LAST_GOOD_MS) return prev.payload;
+      return { ticker, activity: null, transactions: [], error: e?.message ?? String(e), generated_at: kstTime() };
+    }
+  }, {
+    // 데이터 갱신이 잦지 않아 성공은 길게(12h), 실패(대체값 포함)는 짧게 캐시해 곧 재시도
+    ttlFor: () => (fallback ? 60_000 : 12 * 3600_000),
+  });
+}
