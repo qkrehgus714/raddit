@@ -17,7 +17,7 @@ WorkingDirectory=/opt/raddit-%i/reddit
 EnvironmentFile=/etc/raddit/%i.env
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/raddit-%i/venv/bin/python backfill.py
-# 첫 실행(상위 30종목)은 20시간 안팎 — 타임아웃 없이. 다음 실행부터는 새로 오른 종목·겹침 하루치만.
+# 첫 실행(상위 30종목)은 1.5~2일 — 타임아웃 없이. 도는 동안 타이머가 울려도 겹쳐 시작하지 않는다. 다음 실행부터는 새로 오른 종목·겹침 하루치만.
 TimeoutStartSec=infinity
 # 웹·레딧 수집기보다 뒤에. 메모리는 실측 수십 MB — 넘치면 백필만 죽고 다음 날 이어서 받는다(#170·#172).
 Nice=10

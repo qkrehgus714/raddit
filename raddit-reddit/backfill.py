@@ -17,7 +17,7 @@ mention_backfill_* 테이블에 쌓고, 겹치는 구간(12-04 이후)으로 종
 
 운영: systemd 타이머가 하루 한 번 돌린다(deploy/aws/raddit-backfill@.{service,timer}).
 상위 목록을 새로 뽑아 아직 안 받은 종목만 받고, 받은 창은 건너뛴다(재시작·멱등).
-한 종목 약 40분(요청 ~440회, 422 재시도 포함) — 상위 30 종목 첫 실행은 약 20시간.
+일반 티커 한 종목 약 1시간(요청 ~900회, 422 재시도 포함), 원문 방식은 5시간 이상 — 상위 30 종목 첫 실행은 약 1.5~2일.
 
     python backfill.py               # 상위 BACKFILL_TOP(30) 종목
     python backfill.py --tickers GME TSLA
