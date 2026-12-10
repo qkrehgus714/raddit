@@ -23,6 +23,8 @@ const CRYPTO_FILTER_NAMES: Record<string, string> = {
   "ethtrader": "r/ethtrader",
 };
 const isCryptoTicker = (ticker: string) => /-USD$/.test(ticker);
+/** 미국 상장 주식 — Yahoo 는 해외 거래소를 접미사(TSLA.TO·005930.KS)로, 미국 클래스주는 BRK-B 처럼 '-'로 쓴다 */
+const isUSStockTicker = (ticker: string) => !isCryptoTicker(ticker) && !ticker.includes(".");
 const RANGES: [string, string][] = [["min","5분"],["day","일"],["week","주"],["month","월"],["year","년"]];
 const CANDLE_LABEL: Record<string, string> = { min:"5분봉", day:"일봉", week:"주봉", month:"월봉", year:"연봉" };
 
@@ -49,6 +51,14 @@ function fmtM(v: number | null | undefined): string {
   if (a >= 1e6) return sign + "$" + (a / 1e6).toFixed(1) + "M";
   if (a >= 1e3) return sign + "$" + (a / 1e3).toFixed(1) + "K";
   return sign + "$" + a.toFixed(0);
+}
+/** 내부자 거래 유형 라벨 (#91) — upstream.classifyInsiderText 결과 */
+const INSIDER_KIND: Record<string, string> = {
+  sale: "매도", purchase: "매수", exercise: "옵션 행사", award: "주식 보상", gift: "증여", other: "기타",
+};
+/** epoch sec → "YYYY-MM-DD" (UTC — Yahoo 공시일은 자정 UTC) */
+function ymdUTC(ts: number | null): string | null {
+  return ts ? new Date(ts * 1000).toISOString().slice(0, 10) : null;
 }
 /** 장외 세션 라벨 (#111). 정규장·미확인 세션은 null — 표시하지 않는다. */
 function sessionLabel(state: string | null | undefined): string | null {
@@ -236,6 +246,18 @@ export default function Dashboard() {
   }
   const [shortD, setShortD] = createSignal<ShortData | null>(null);
   const [shortLoading, setShortLoading] = createSignal(false);
+  // 내부자 매매 (#91) — /api/insider (Yahoo 가 집계한 SEC Form 4 6개월 요약 + 최근 거래)
+  interface InsiderData {
+    activity: { period: string | null; buy_count: number | null; buy_shares: number | null;
+      sell_count: number | null; sell_shares: number | null; net_shares: number | null;
+      net_pct_shares: number | null; total_insider_shares: number | null } | null;
+    transactions: { filer_name: string | null; relation: string | null; text: string | null;
+      shares: number | null; value: number | null; date: number | null;
+      kind: "sale" | "purchase" | "exercise" | "award" | "gift" | "other" }[];
+    error: string | null;
+  }
+  const [insiderD, setInsiderD] = createSignal<InsiderData | null>(null);
+  const [insiderLoading, setInsiderLoading] = createSignal(false);
   const [stSent, setStSent] = createSignal<{bullish_pct:number|null; messages:{body:string;username:string;ts:number|null;sentiment:string|null}[]; total:number; tagged:number} | null>(null);
   const [stEmpty, setStEmpty] = createSignal("");
   const [stEnabled, setStEnabled] = createSignal(false);
@@ -827,10 +849,12 @@ export default function Dashboard() {
     loadDetail();
     loadMentions(ticker);
     loadPosts(ticker);
-    // 펀더멘털(SEC EDGAR)·공매도(FINRA)는 주식 전용 개념 — 크립토 티커는 조회하지 않음
+    // 펀더멘털(SEC EDGAR)·공매도(FINRA)·내부자 매매(Yahoo)는 주식 전용 개념 — 크립토 티커는 조회하지 않음
     if (!isCryptoTicker(ticker)) {
       loadFundamentals(ticker);
       loadShort(ticker);
+      // 내부자 매매는 SEC Form 4 기반 — 미국 상장 주식만
+      if (isUSStockTicker(ticker)) loadInsider(ticker);
     }
   }
 
@@ -957,6 +981,28 @@ export default function Dashboard() {
       if (dlgTicker() === ticker) setShortLoading(false);
     }
   }
+
+  // ── 내부자 매매 (#91) ── 실패해도 다른 패널 영향 없음.
+  // 같은 티커를 다시 열어도 이전 응답이 덮지 않도록 요청 순번으로 최신 요청만 반영하고,
+  // 네트워크가 멈춰도 로딩이 끝나도록 15초 타임아웃을 건다.
+  let insiderSeq = 0;
+  async function loadInsider(ticker: string) {
+    const seq = ++insiderSeq;
+    setInsiderD(null); setInsiderLoading(true);
+    try {
+      const res = await fetch(`/api/insider?ticker=${encodeURIComponent(ticker)}`, { signal: AbortSignal.timeout(15000) });
+      const data = await res.json();
+      if (seq !== insiderSeq) return;
+      if (!res.ok) throw new Error(data.error || res.status);
+      setInsiderD(data);
+    } catch {
+      if (seq !== insiderSeq) return;
+      setInsiderD({ activity: null, transactions: [], error: "불러오기 실패" });
+    } finally {
+      if (seq === insiderSeq) setInsiderLoading(false);
+    }
+  }
+
 
   /** 잔고 보고 기준일 epoch sec → "MM/DD" (UTC — Yahoo 가 자정 UTC 로 준다) */
   const siAsOf = () => {
@@ -1520,6 +1566,43 @@ export default function Dashboard() {
                   <div class="value">{shortD()!.daily ? `${shortD()!.daily!.short_vol_pct.toFixed(1)}%` : "-"}</div>
                 </div>
               </div>
+            </Show>
+          </Show>
+          </Show>
+          <Show when={isUSStockTicker(dlgTicker())}>
+          <h3 class="dlg-sub">내부자 매매 <span class="dlg-note">SEC Form 4 · 최근 6개월</span></h3>
+          <Show when={insiderLoading()}><p class="dlg-status">내부자 매매 데이터 불러오는 중…</p></Show>
+          <Show when={!insiderLoading() && insiderD()}>
+            <Show when={insiderD()!.activity || insiderD()!.transactions.length}
+              fallback={<p class="dlg-status">{insiderD()!.error ? "내부자 매매 데이터 불러오기 실패" : "최근 내부자 거래 공시가 없습니다"}</p>}>
+              <div class="ind-grid">
+                <div class="ind">
+                  <div class="label">순증감 주식수 (6개월)</div>
+                  <div class="value">{insiderD()!.activity?.net_shares != null
+                    ? `${insiderD()!.activity!.net_shares! > 0 ? "+" : ""}${insiderD()!.activity!.net_shares!.toLocaleString("en-US")}주` : "-"}</div>
+                </div>
+                <div class="ind">
+                  <div class="label">내부자 보유 대비</div>
+                  <div class="value">{insiderD()!.activity?.net_pct_shares != null
+                    ? `${insiderD()!.activity!.net_pct_shares! > 0 ? "+" : ""}${insiderD()!.activity!.net_pct_shares!.toFixed(2)}%` : "-"}</div>
+                </div>
+                <div class="ind">
+                  <div class="label">취득 / 처분 건수</div>
+                  <div class="value">{insiderD()!.activity?.buy_count != null || insiderD()!.activity?.sell_count != null
+                    ? `${insiderD()!.activity?.buy_count ?? "-"} / ${insiderD()!.activity?.sell_count ?? "-"}` : "-"}</div>
+                </div>
+              </div>
+              <ul class="post-list">
+                <Show when={insiderD()!.transactions.length} fallback={<li class="post-empty">최근 거래 내역이 없습니다</li>}>
+                  <For each={insiderD()!.transactions}>{(t) => (
+                    <li>
+                      <span class="st-body">{t.filer_name || "(이름 비공개)"}{t.relation ? ` · ${t.relation}` : ""}</span>
+                      <span class="post-meta">{[INSIDER_KIND[t.kind] ?? "기타", t.shares != null ? `${t.shares.toLocaleString("en-US")}주` : null, t.value ? fmtM(t.value) : null, ymdUTC(t.date)].filter(Boolean).join(" · ")}</span>
+                    </li>
+                  )}</For>
+                </Show>
+              </ul>
+              <p class="dlg-note" style={{ margin: "6px 0 0" }}>취득에는 시장 매수 외에 옵션 행사·주식 보상이 포함됩니다. SEC Form 4 공시를 Yahoo Finance 가 집계한 참고 정보이며, 투자 권유나 주가 예측이 아닙니다.</p>
             </Show>
           </Show>
           </Show>
