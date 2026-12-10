@@ -1,6 +1,7 @@
 ---
 // 글로벌 레이아웃 — dashboard.html의 <head> + CSS 그대로 이관
 import { LANG_COOKIE, LANG_STORAGE, translate, type Lang } from "@/lib/i18n";
+import { OG_IMAGE } from "@/lib/site";
 
 interface Props { lang: Lang }
 const { lang } = Astro.props;
@@ -23,6 +24,16 @@ const description = translate(lang, "page.description");
 <meta property="og:title" content={title}>
 <meta property="og:description" content={description}>
 <meta property="og:locale" content={lang === "ko" ? "ko_KR" : "en_US"}>
+<meta property="og:site_name" content="raddit">
+<meta property="og:image" content={OG_IMAGE.url}>
+<meta property="og:image:width" content={String(OG_IMAGE.width)}>
+<meta property="og:image:height" content={String(OG_IMAGE.height)}>
+<meta property="og:image:alt" content={OG_IMAGE.alt}>
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content={title}>
+<meta name="twitter:description" content={description}>
+<meta name="twitter:image" content={OG_IMAGE.url}>
+<meta name="twitter:image:alt" content={OG_IMAGE.alt}>
 <script is:inline define:vars={{ COOKIE: LANG_COOKIE, STORE: LANG_STORAGE }}>
 (function () {
   try {
