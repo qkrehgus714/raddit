@@ -5,13 +5,28 @@
  *
  * - ensureHistoryCollect 언급·시세 이력 수집 (#112, 1시간)
  * - ensureSignalWatch    언급 급증 신호 (#128, 장중 90초)
+ *
+ * 응답이 정해진 뒤 페이지 조회를 센다 (visits.ts — 쿠키·IP 저장 없음). 실패해도 던지지 않는다.
  */
 import { defineMiddleware } from "astro:middleware";
 import { ensureHistoryCollect } from "@/lib/history";
 import { ensureSignalWatch } from "@/lib/signals";
+import { getDb } from "@/lib/db";
+import { trackVisit } from "@/lib/visits";
 
-export const onRequest = defineMiddleware((_ctx, next) => {
+export const onRequest = defineMiddleware(async (ctx, next) => {
   ensureHistoryCollect();
   ensureSignalWatch();
-  return next();
+  const res = await next();
+  let clientAddress = "";
+  try { clientAddress = ctx.clientAddress; } catch { /* 프리렌더 등 주소가 없는 경우 */ }
+  trackVisit(getDb(), {
+    method: ctx.request.method,
+    url: ctx.url,
+    headers: ctx.request.headers,
+    status: res.status,
+    contentType: res.headers.get("content-type"),
+    clientAddress,
+  });
+  return res;
 });
