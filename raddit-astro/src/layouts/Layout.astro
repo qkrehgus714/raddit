@@ -154,7 +154,7 @@
   /* 순위변동은 가격이 아니다 — 등락색(적·청) 대신 중립 (#174) */
   .pill.mv   { color: var(--ink-2); background: transparent; border: 1px solid var(--line); }
 
-  /* 장외(프리·애프터) 등락 — 정규장 pill 아래 보조 표기 (#111) */
+  /* 장외(프리·애프터·야간) 등락 — 정규장 pill 아래 보조 표기 (#111) */
   .ext-chg {
     display: block; margin-top: 3px;
     font-size: 0.7rem; font-weight: 600; font-variant-numeric: tabular-nums;
@@ -162,6 +162,8 @@
   }
   .ext-chg.up   { color: var(--up); }
   .ext-chg.down { color: var(--down); }
+  /* 야간은 거래가 얇은 ATS 체결가 — 점선 밑줄로 프리·애프터와 구분 */
+  .ext-chg.night { text-decoration: underline dotted; text-underline-offset: 2px; }
   /* 상세 가격 줄은 가로 배치 — pill 옆에 나란히 둔다 */
   .dlg-price .ext-chg { display: inline-block; margin: 0 0 0 6px; font-size: 0.78rem; }
 

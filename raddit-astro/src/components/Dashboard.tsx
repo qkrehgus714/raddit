@@ -6,7 +6,7 @@ import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams,
 import { computeDivergences } from "../lib/indicators";
 import { alignMentions, overlayReadable, signalDetailRange, toLineData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
 import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBands";
-import { fmtPrice, fmtVol, SESSION_TAG, STAGE_NAME, type PriceSession } from "../lib/format";
+import { extSessionLabel, fmtPrice, fmtVol, SESSION_TAG, STAGE_NAME, type PriceSession } from "../lib/format";
 import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
 
 // ── 상수 ──
@@ -60,19 +60,19 @@ const INSIDER_KIND: Record<string, string> = {
 function ymdUTC(ts: number | null): string | null {
   return ts ? new Date(ts * 1000).toISOString().slice(0, 10) : null;
 }
-/** 장외 세션 라벨 (#111). 정규장·미확인 세션은 null — 표시하지 않는다. */
-function sessionLabel(state: string | null | undefined): string | null {
-  if (state === "PRE") return "프리";
-  if (state === "POST" || state === "POSTPOST" || state === "CLOSED") return "애프터";
-  return null;
-}
-/** 정규장 종가 대비 장외 등락 배지 HTML. 장외 데이터가 없으면 빈 문자열. */
+/**
+ * 정규장 종가 대비 장외 등락 배지 HTML (#111). 장외 데이터가 없으면 빈 문자열.
+ * 목록 표(데스크톱·모바일 공용)와 상세 모달이 모두 이 함수로 그린다.
+ * 야간(OVERNIGHT)은 거래가 얇은 ATS 체결가라 "야간" 라벨에 night 클래스를 더해 구분한다.
+ */
 function extChgHtml(d: Row): string {
-  const label = sessionLabel(d.session);
+  const label = extSessionLabel(d.session);
   if (!label || d.extChg == null) return "";
-  const cls = d.extChg > 0 ? "up" : d.extChg < 0 ? "down" : "flat";
+  const night = d.session === "OVERNIGHT";
+  const cls = (d.extChg > 0 ? "up" : d.extChg < 0 ? "down" : "flat") + (night ? " night" : "");
   const sign = d.extChg > 0 ? "+" : "";
-  const title = d.extPrice != null ? ` title="${label} ${fmtPrice(d.extPrice)}"` : "";
+  const note = night ? " · 야간 거래 — 거래가 얇아 참고용" : "";
+  const title = d.extPrice != null ? ` title="${label} ${fmtPrice(d.extPrice)}${note}"` : "";
   return `<span class="ext-chg ${cls}"${title}>${label} ${sign}${d.extChg.toFixed(1)}%</span>`;
 }
 function rankMove(d: Row): { cls: string; txt: string } {

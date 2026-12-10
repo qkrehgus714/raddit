@@ -39,3 +39,15 @@ export const STAGE_DESC: Record<Stage, string> = {
 /** 시세의 세션 — 가격 옆에 어떤 가격인지 밝힐 때 쓴다. */
 export type PriceSession = "regular" | "pre" | "post" | "overnight";
 export const SESSION_TAG: Record<PriceSession, string> = { regular: "정규장", pre: "프리", post: "애프터", overnight: "야간" };
+
+/**
+ * 장외 등락 배지 라벨 (#111). 야후 v7/quote 의 marketState 를 받는다.
+ * 정규장·미확인 세션(PREPRE 등)은 null — 배지를 그리지 않는다.
+ * CLOSED 는 애프터 장 마감 뒤 야간 시작 전(20–21시 점검 휴지 포함)이라 애프터 가격을 쓴다.
+ */
+export function extSessionLabel(state: string | null | undefined): string | null {
+  if (state === "PRE") return SESSION_TAG.pre;
+  if (state === "OVERNIGHT") return SESSION_TAG.overnight;
+  if (state === "POST" || state === "POSTPOST" || state === "CLOSED") return SESSION_TAG.post;
+  return null;
+}

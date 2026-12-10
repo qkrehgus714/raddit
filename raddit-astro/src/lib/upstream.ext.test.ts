@@ -67,6 +67,27 @@ describe("parseExtQuote", () => {
       .toEqual({ market_state: "PRE", ext_price: null, ext_change_pct: null });
   });
 
+  it("야간(OVERNIGHT): overnightMarket 가격·등락률을 채운다 (실측 2026-12-10 BULL)", () => {
+    const q = parseExtQuote({
+      marketState: "OVERNIGHT", regularMarketPrice: 3.98,
+      overnightMarketPrice: 3.94, overnightMarketChangePercent: -1.0050242,
+    });
+    expect(q).toEqual({ market_state: "OVERNIGHT", ext_price: 3.94, ext_change_pct: -1.005 });
+  });
+
+  it("야간: 지난 애프터 가격이 남아 있어도 쓰지 않는다 — 세션이 다른 가격을 섞지 않는다", () => {
+    const q = parseExtQuote({
+      marketState: "OVERNIGHT", regularMarketPrice: 3.98,
+      postMarketPrice: 4.1, postMarketChangePercent: 3.01,
+    });
+    expect(q).toEqual({ market_state: "OVERNIGHT", ext_price: null, ext_change_pct: null });
+  });
+
+  it("야간: 등락률 필드가 없으면 정규장 종가 대비로 계산한다", () => {
+    const q = parseExtQuote({ marketState: "OVERNIGHT", regularMarketPrice: 2.0, overnightMarketPrice: 2.2 });
+    expect(q.ext_change_pct).toBe(10);
+  });
+
   it("필드 결손은 전부 null", () => {
     expect(parseExtQuote({})).toEqual({ market_state: null, ext_price: null, ext_change_pct: null });
   });
@@ -90,6 +111,19 @@ describe("attachBidAskBatch 장외 시세 부착", () => {
     });
     // 기존 호가잔량 부착은 그대로 동작
     expect(items[0].buy_ratio_pct).toBe(75);
+  });
+
+  it("야간 응답이면 quote에 야간 가격·등락률·세션을 채운다", async () => {
+    stubYahoo([{
+      symbol: "LAES", bidSize: 2, askSize: 2,
+      marketState: "OVERNIGHT", regularMarketPrice: 3.06,
+      overnightMarketPrice: 3.76, overnightMarketChangePercent: 22.87582,
+    }]);
+    const items = [itemWithQuote("LAES", 3.06)];
+
+    await attachBidAskBatch(items);
+
+    expect(items[0].quote).toMatchObject({ market_state: "OVERNIGHT", ext_price: 3.76, ext_change_pct: 22.8758 });
   });
 
   it("정규장 응답이면 장외 필드를 채우지 않는다", async () => {
