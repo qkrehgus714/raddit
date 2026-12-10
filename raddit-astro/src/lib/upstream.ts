@@ -115,10 +115,30 @@ async function fetchMentionsUncached(filter: string, market: "stocks" | "crypto"
   if (market === "crypto") {
     for (const r of results) r.ticker = apeWisdomCryptoTicker(r.ticker);
   }
+  results = dedupeByTicker(results);
   // name 은 HTML 엔티티가 이스케이프된 채로 온다(S&amp;P) — 목록·신호·상세 모두 여기서 한 번 푼다
   for (const r of results) if (r.name) r.name = decodeEntities(r.name);
   results.sort((a, b) => b.mentions - a.mentions);
   return { items: results, missingPages };
+}
+
+/**
+ * 같은 티커가 여러 번 실리면 순위가 앞선(rank 가 작은) 한 건만 남긴다. 순서는 처음 나온 자리.
+ *
+ * ApeWisdom 은 언급 수가 같은 종목들의 순서를 페이지 요청마다 다르게 정한다. 동점 구간이
+ * 페이지 경계에 걸리면 같은 종목이 1·2페이지에 모두 실리고(실측 2026-12-10: BULL 1p rank 96 ·
+ * 2p rank 114, LAES 97 · 113), 그만큼 다른 동점 종목은 어느 페이지에도 안 실린다. 빠진 종목은
+ * 되찾을 수 없지만, 겹친 종목을 그대로 이어 붙이면 목록·신호에 같은 종목이 두 줄로 나온다.
+ */
+function dedupeByTicker(items: MentionItem[]): MentionItem[] {
+  const byTicker = new Map<string, number>();
+  const out: MentionItem[] = [];
+  for (const it of items) {
+    const at = byTicker.get(it.ticker);
+    if (at == null) { byTicker.set(it.ticker, out.length); out.push(it); continue; }
+    if (it.rank < out[at].rank) out[at] = it;
+  }
+  return out;
 }
 
 /**
@@ -238,7 +258,7 @@ export function parseBidAsk(q: any): BidAsk {
 }
 
 export interface ExtQuote {
-  market_state: string | null;   // PRE · REGULAR · POST · POSTPOST · CLOSED
+  market_state: string | null;   // PRE · REGULAR · POST · POSTPOST · CLOSED · OVERNIGHT
   ext_price: number | null;      // 세션에 따른 장외 체결가
   ext_change_pct: number | null; // 정규장 종가 대비 장외 등락률 (%)
 }
@@ -250,6 +270,10 @@ export interface ExtQuote {
  * 갱신되고 장외에는 직전 종가에 고정된다. spark 응답에는 preMarket·postMarket
  * 필드가 아예 없어 장외 등락을 표현할 방법이 없으므로, 이미 호가잔량 조회로
  * v7/quote를 부르고 있는 경로에서 장외 필드를 함께 뽑아 쓴다 (추가 요청 0).
+ *
+ * 야간(OVERNIGHT, 23/5)도 같은 응답에 있다 — YAHOO_QUOTE_URL 이 overnightPrice=true 를
+ * 붙이므로 overnightMarketPrice·overnightMarketChangePercent(정규장 종가 대비, Blue Ocean ATS
+ * 체결가)가 온다. 야간가가 없을 때 지난 애프터 가격으로 대신하지 않는다 — parseSpikeQuote 와 같다.
  */
 /** parseExtQuote 가 읽는 v7/quote 필드. 야후가 빼먹는 일이 잦아 전부 선택이다. */
 export interface YahooExtQuoteFields {
@@ -259,17 +283,21 @@ export interface YahooExtQuoteFields {
   preMarketChangePercent?: number | null;
   postMarketPrice?: number | null;
   postMarketChangePercent?: number | null;
+  overnightMarketPrice?: number | null;
+  overnightMarketChangePercent?: number | null;
 }
 
 export function parseExtQuote(q: YahooExtQuoteFields): ExtQuote {
   const state: string | null = q.marketState ?? null;
   const pre = state === "PRE";
+  const night = state === "OVERNIGHT";
   const post = ["POST", "POSTPOST", "CLOSED"].includes(state ?? "");
-  const price: number | null = (pre ? q.preMarketPrice : post ? q.postMarketPrice : null) ?? null;
+  const price: number | null =
+    (pre ? q.preMarketPrice : night ? q.overnightMarketPrice : post ? q.postMarketPrice : null) ?? null;
   if (price == null) return { market_state: state, ext_price: null, ext_change_pct: null };
   // Yahoo가 changePercent를 누락하는 응답이 있어 정규장 종가 대비로 보완
   const rawPct: number | null =
-    (pre ? q.preMarketChangePercent : q.postMarketChangePercent)
+    (pre ? q.preMarketChangePercent : night ? q.overnightMarketChangePercent : q.postMarketChangePercent)
     ?? (q.regularMarketPrice ? ((price - q.regularMarketPrice) / q.regularMarketPrice) * 100 : null);
   return {
     market_state: state,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeEntities, fmtPrice, fmtVol } from "./format";
+import { decodeEntities, extSessionLabel, fmtPrice, fmtVol } from "./format";
 
 describe("fmtVol — 거래량은 달러가 아니라 주식 수 약식", () => {
   it("9191500 → 9.2M (상세 차트 거래량 축이 $9191500.00 으로 나오던 문제)", () => {
@@ -30,5 +30,21 @@ describe("decodeEntities", () => {
   it("작은따옴표·undefined", () => {
     expect(decodeEntities("Macy&#39;s")).toBe("Macy's");
     expect(decodeEntities(undefined)).toBeUndefined();
+  });
+});
+
+describe("extSessionLabel — 장외 등락 배지 라벨", () => {
+  it("야후 marketState 를 세션 라벨로 바꾼다", () => {
+    expect(extSessionLabel("PRE")).toBe("프리");
+    expect(extSessionLabel("POST")).toBe("애프터");
+    expect(extSessionLabel("POSTPOST")).toBe("애프터");
+    expect(extSessionLabel("CLOSED")).toBe("애프터");
+    expect(extSessionLabel("OVERNIGHT")).toBe("야간");
+  });
+  it("정규장·미확인 세션은 null — 배지를 그리지 않는다", () => {
+    expect(extSessionLabel("REGULAR")).toBeNull();
+    expect(extSessionLabel("PREPRE")).toBeNull();
+    expect(extSessionLabel(null)).toBeNull();
+    expect(extSessionLabel(undefined)).toBeNull();
   });
 });
