@@ -5,6 +5,7 @@ import { TtlCache } from "./cache";
 import { analyze, computeOverlays } from "./indicators";
 import type { Point, Analysis, OverlayRow } from "./indicators";
 import * as up from "./upstream";
+import { kstDateTime, kstTime } from "./tz";
 
 
 // 파이썬 버전과 동일한 TTL (밀리초). 두 번째 인자는 stale 허용 구간.
@@ -18,11 +19,8 @@ const fundamentalsCache = new TtlCache<FundamentalsPayload>(600_000, 600_000);
 // 소스 결정(#40/#56) 전까지 dormant. STOCKTWITS_ENABLED=1 시에만 호출·노출.
 const ST_ENABLED = process.env.STOCKTWITS_ENABLED === "1";
 
-// 파이썬 서버는 PC 로컬 시간(KST)을 썼다 — 클라우드에선 UTC라 명시적으로 서울 시간 포맷
-const kstDateTime = () =>
-  new Date().toLocaleString("sv-SE", { timeZone: "Asia/Seoul" }); // "YYYY-MM-DD HH:mm:ss"
-const kstTime = () =>
-  new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul", hour12: false });
+// 파이썬 서버는 PC 로컬 시간(KST)을 썼다 — 클라우드에선 UTC라 명시적으로 서울 시간 포맷.
+// 포맷터는 tz 에서 한 번만 만든다(#172).
 
 export interface DataPayload {
   generated_at: string;
@@ -326,5 +324,54 @@ export async function getShortData(ticker: string): Promise<ShortPayload> {
     // daily:null 이 12시간 고정된다. 방금 compute 가 getFinraShortMap() 을 거쳤으므로
     // peek 값이 null 이면 이번 결과는 FINRA 결손이다 (종목이 맵에 없는 경우와 구분).
     ttlFor: v => (v.error || peekFinraShortMap() == null ? 60_000 : 12 * 3600_000),
+  });
+}
+
+// ── 내부자 매매 (#91) ──
+
+const insiderCache = new TtlCache<InsiderPayload>(12 * 3600_000, 3600_000);
+
+export interface InsiderPayload {
+  ticker: string;
+  activity: up.InsiderActivity | null;
+  transactions: up.InsiderTransaction[];
+  error: string | null;
+  generated_at: string;
+}
+
+/**
+ * 업스트림 실패 시 대체할 직전 성공값 — 실패를 error payload 로 돌려주는 구조라 TtlCache 의
+ * stale-if-error 가 동작하지 않으므로 여기서 직접 붙든다. 키 수는 insiderCache 와 같은 상한.
+ */
+const insiderLastGood = new Map<string, { payload: InsiderPayload; at: number }>();
+const INSIDER_LAST_GOOD_MAX = 300;
+const INSIDER_LAST_GOOD_MS = 3 * 86400_000; // 사흘 넘은 값은 버리고 error 를 보인다
+
+/** 내부자 매매 6개월 요약 + 최근 거래 — getFundamentals 식 독립 캐시·장애 격리. */
+export async function getInsiderData(ticker: string): Promise<InsiderPayload> {
+  let fallback = false; // 이번 compute 가 실패 경로였는지 — 같은 호출의 ttlFor 가 읽는다
+  return insiderCache.getOrCompute(ticker, async () => {
+    try {
+      const { activity, transactions } = await up.fetchInsider(ticker);
+      const payload = { ticker, activity, transactions, error: null, generated_at: kstTime() };
+      insiderLastGood.delete(ticker);
+      insiderLastGood.set(ticker, { payload, at: Date.now() });
+      if (insiderLastGood.size > INSIDER_LAST_GOOD_MAX) {
+        insiderLastGood.delete(insiderLastGood.keys().next().value!);
+      }
+      fallback = false;
+      return payload;
+    } catch (e: any) {
+      const prev = insiderLastGood.get(ticker);
+      fallback = true;
+      // 대체값을 쓰면 insiderCache 에 다시 들어가므로 여기서도 최근 순으로 올려 두 저장소의
+      // 밀려나는 순서를 맞춘다 (성공 시각 at 은 그대로 — 사흘 상한은 실제 성공 기준)
+      if (prev) { insiderLastGood.delete(ticker); insiderLastGood.set(ticker, prev); }
+      if (prev && Date.now() - prev.at < INSIDER_LAST_GOOD_MS) return prev.payload;
+      return { ticker, activity: null, transactions: [], error: e?.message ?? String(e), generated_at: kstTime() };
+    }
+  }, {
+    // 데이터 갱신이 잦지 않아 성공은 길게(12h), 실패(대체값 포함)는 짧게 캐시해 곧 재시도
+    ttlFor: () => (fallback ? 60_000 : 12 * 3600_000),
   });
 }

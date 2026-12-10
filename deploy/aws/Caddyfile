@@ -1,9 +1,12 @@
-raddit.43-200-205-8.sslip.io {
+# 운영. duckdns 이름이 대표 주소, sslip 주소는 기존 링크 호환용으로 함께 둔다
+raddit-app.duckdns.org, raddit.43-200-205-8.sslip.io {
 	encode gzip
 	reverse_proxy 127.0.0.1:4322
 }
 
 raddit-dev.43-200-205-8.sslip.io {
+	# 개발 서버 비밀번호(basic_auth). 해시는 저장소 밖 서버 전용 파일에 둔다 — setup.sh 참고
+	import /etc/caddy/raddit-dev-auth.caddy
 	encode gzip
 	reverse_proxy 127.0.0.1:4321
 }

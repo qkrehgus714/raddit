@@ -4,9 +4,11 @@
  * Astro 마이그레이션: Next.js fetch revalidate → 순수 fetch.
  * 캐싱은 인메모리 TTL (lib/cache.ts)이 담당.
  */
+import { decodeEntities } from "./format";
 import type { Point } from "./indicators";
 import { RANGE_SPEC } from "./indicators";
 import { TtlCache } from "./cache";
+import { etDay } from "./tz";
 
 const APEWISDOM_URL = (filter: string, page: number) =>
   `https://apewisdom.io/api/v1.0/filter/${filter}/page/${page}`;
@@ -113,8 +115,30 @@ async function fetchMentionsUncached(filter: string, market: "stocks" | "crypto"
   if (market === "crypto") {
     for (const r of results) r.ticker = apeWisdomCryptoTicker(r.ticker);
   }
+  results = dedupeByTicker(results);
+  // name 은 HTML 엔티티가 이스케이프된 채로 온다(S&amp;P) — 목록·신호·상세 모두 여기서 한 번 푼다
+  for (const r of results) if (r.name) r.name = decodeEntities(r.name);
   results.sort((a, b) => b.mentions - a.mentions);
   return { items: results, missingPages };
+}
+
+/**
+ * 같은 티커가 여러 번 실리면 순위가 앞선(rank 가 작은) 한 건만 남긴다. 순서는 처음 나온 자리.
+ *
+ * ApeWisdom 은 언급 수가 같은 종목들의 순서를 페이지 요청마다 다르게 정한다. 동점 구간이
+ * 페이지 경계에 걸리면 같은 종목이 1·2페이지에 모두 실리고(실측 2026-12-10: BULL 1p rank 96 ·
+ * 2p rank 114, LAES 97 · 113), 그만큼 다른 동점 종목은 어느 페이지에도 안 실린다. 빠진 종목은
+ * 되찾을 수 없지만, 겹친 종목을 그대로 이어 붙이면 목록·신호에 같은 종목이 두 줄로 나온다.
+ */
+function dedupeByTicker(items: MentionItem[]): MentionItem[] {
+  const byTicker = new Map<string, number>();
+  const out: MentionItem[] = [];
+  for (const it of items) {
+    const at = byTicker.get(it.ticker);
+    if (at == null) { byTicker.set(it.ticker, out.length); out.push(it); continue; }
+    if (it.rank < out[at].rank) out[at] = it;
+  }
+  return out;
 }
 
 /**
@@ -149,6 +173,10 @@ export interface Quote {
   volume: number | null;
   type?: string | null;
   exchange?: string | null;
+  // 장외 시세 (#111) — spark엔 없는 필드라 attachBidAskBatch(v7/quote)에서 채운다
+  market_state?: string | null;
+  ext_price?: number | null;
+  ext_change_pct?: number | null;
 }
 
 /**
@@ -229,6 +257,55 @@ export function parseBidAsk(q: any): BidAsk {
   };
 }
 
+export interface ExtQuote {
+  market_state: string | null;   // PRE · REGULAR · POST · POSTPOST · CLOSED · OVERNIGHT
+  ext_price: number | null;      // 세션에 따른 장외 체결가
+  ext_change_pct: number | null; // 정규장 종가 대비 장외 등락률 (%)
+}
+
+/**
+ * v7/quote 응답 1건 → 장외(프리·애프터) 시세 (#111).
+ *
+ * 대시보드 등락률은 spark의 regularMarketPrice 기반인데, 이 값은 정규장에만
+ * 갱신되고 장외에는 직전 종가에 고정된다. spark 응답에는 preMarket·postMarket
+ * 필드가 아예 없어 장외 등락을 표현할 방법이 없으므로, 이미 호가잔량 조회로
+ * v7/quote를 부르고 있는 경로에서 장외 필드를 함께 뽑아 쓴다 (추가 요청 0).
+ *
+ * 야간(OVERNIGHT, 23/5)도 같은 응답에 있다 — YAHOO_QUOTE_URL 이 overnightPrice=true 를
+ * 붙이므로 overnightMarketPrice·overnightMarketChangePercent(정규장 종가 대비, Blue Ocean ATS
+ * 체결가)가 온다. 야간가가 없을 때 지난 애프터 가격으로 대신하지 않는다 — parseSpikeQuote 와 같다.
+ */
+/** parseExtQuote 가 읽는 v7/quote 필드. 야후가 빼먹는 일이 잦아 전부 선택이다. */
+export interface YahooExtQuoteFields {
+  marketState?: string | null;
+  regularMarketPrice?: number | null;
+  preMarketPrice?: number | null;
+  preMarketChangePercent?: number | null;
+  postMarketPrice?: number | null;
+  postMarketChangePercent?: number | null;
+  overnightMarketPrice?: number | null;
+  overnightMarketChangePercent?: number | null;
+}
+
+export function parseExtQuote(q: YahooExtQuoteFields): ExtQuote {
+  const state: string | null = q.marketState ?? null;
+  const pre = state === "PRE";
+  const night = state === "OVERNIGHT";
+  const post = ["POST", "POSTPOST", "CLOSED"].includes(state ?? "");
+  const price: number | null =
+    (pre ? q.preMarketPrice : night ? q.overnightMarketPrice : post ? q.postMarketPrice : null) ?? null;
+  if (price == null) return { market_state: state, ext_price: null, ext_change_pct: null };
+  // Yahoo가 changePercent를 누락하는 응답이 있어 정규장 종가 대비로 보완
+  const rawPct: number | null =
+    (pre ? q.preMarketChangePercent : night ? q.overnightMarketChangePercent : q.postMarketChangePercent)
+    ?? (q.regularMarketPrice ? ((price - q.regularMarketPrice) / q.regularMarketPrice) * 100 : null);
+  return {
+    market_state: state,
+    ext_price: round4(price),
+    ext_change_pct: rawPct == null ? null : round4(rawPct),
+  };
+}
+
 export async function fetchBidAsk(ticker: string, retry = true): Promise<BidAsk | null> {
   try {
     const { cookie, crumb } = await getYahooAuth();
@@ -276,6 +353,9 @@ export async function attachBidAskBatch(items: MentionItem[], chunkSize = 40, co
       c.buy_ratio_pct = ba.buy_ratio_pct;
       const total = (ba.bid_size ?? 0) + (ba.ask_size ?? 0);
       c.bidAskTotal = total > 0 ? total : null;
+      // 같은 응답에 장외 시세도 들어 있어 추가 요청 없이 부착 (#111).
+      // spark 실패로 quote가 없는 종목은 애초에 표시 대상이 아니므로 건너뛴다.
+      if (c.quote) Object.assign(c.quote, parseExtQuote(q));
     }
   };
   const chunks: MentionItem[][] = [];
@@ -580,7 +660,7 @@ const FINRA_SHVOL_URL = (yyyymmdd: string) =>
  * 당일 파일은 장 마감 후 저녁(~18시 ET) 게시 — 아직 없으면 404로 자연히 전일로 소급.
  */
 export function finraDateCandidates(now: Date = new Date(), max = 5): string[] {
-  const etToday = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(now);
+  const etToday = etDay(now.getTime() / 1000);
   const d = new Date(`${etToday}T00:00:00Z`);
   const out: string[] = [];
   while (out.length < max) {
@@ -632,6 +712,112 @@ export async function fetchFinraShortVolume(now: Date = new Date()): Promise<Fin
     if (map.size) return { date, map };
   }
   return null;
+}
+
+// ── 내부자 매매 (#91) — Yahoo v10 quoteSummary, insiderTransactions·netSharePurchaseActivity ──
+
+const YAHOO_INSIDER_URL = (ticker: string) =>
+  `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(ticker)}?modules=insiderTransactions,netSharePurchaseActivity`;
+
+export interface InsiderTransaction {
+  filer_name: string | null;   // filerName
+  relation: string | null;     // filerRelation (예: "Chief Financial Officer")
+  text: string | null;         // transactionText (예: "Sale at price 402.20 per share.")
+  shares: number | null;       // shares.raw
+  value: number | null;        // value.raw (거래 금액 — 결손 잦음)
+  date: number | null;         // startDate.raw (epoch sec)
+  kind: InsiderKind;           // transactionText 로 분류한 거래 유형
+}
+
+/**
+ * 거래 유형 — Yahoo netSharePurchaseActivity 의 "buy" 는 시장 매수뿐 아니라 옵션 행사·
+ * 주식 보상까지 합친 값이라, 화면에서 시장 매매와 구분할 수 있게 문구로 나눈다.
+ */
+export type InsiderKind = "sale" | "purchase" | "exercise" | "award" | "gift" | "other";
+
+/** transactionText → 거래 유형. 빈 문자열(내용 미기재 공시)·미지 문구는 "other". */
+export function classifyInsiderText(text: string | null | undefined): InsiderKind {
+  const t = (text ?? "").toLowerCase();
+  if (!t) return "other";
+  if (t.includes("exercise") || t.includes("conversion")) return "exercise";
+  if (t.includes("award") || t.includes("grant")) return "award";
+  if (t.includes("gift")) return "gift";
+  if (t.startsWith("sale")) return "sale";
+  if (t.startsWith("purchase")) return "purchase";
+  return "other";
+}
+
+export interface InsiderActivity {
+  period: string | null;               // period (예: "6m")
+  buy_count: number | null;            // buyInfoCount.raw
+  buy_shares: number | null;           // buyInfoShares.raw
+  sell_count: number | null;           // sellInfoCount.raw
+  sell_shares: number | null;          // sellInfoShares.raw
+  net_shares: number | null;           // netInfoShares.raw (순매수, 음수 = 순매도)
+  net_pct_shares: number | null;       // netPercentInsiderShares.raw × 100 (%) — 지분 대비 변화율
+  total_insider_shares: number | null; // totalInsiderShares.raw
+}
+
+export interface InsiderData {
+  activity: InsiderActivity | null;
+  transactions: InsiderTransaction[]; // 최신순 최대 5건
+}
+
+/** v10 quoteSummary 응답 → 내부자 매매 6개월 요약 + 최근 거래. 전 필드 결손 허용(null). */
+export function parseInsider(raw: any): InsiderData {
+  const result = raw?.quoteSummary?.result?.[0] ?? {};
+  const act = result.netSharePurchaseActivity;
+  const netPct = act?.netPercentInsiderShares?.raw;
+  const activity: InsiderActivity | null = act ? {
+    period: act.period ?? null,
+    buy_count: act.buyInfoCount?.raw ?? null,
+    buy_shares: act.buyInfoShares?.raw ?? null,
+    sell_count: act.sellInfoCount?.raw ?? null,
+    sell_shares: act.sellInfoShares?.raw ?? null,
+    net_shares: act.netInfoShares?.raw ?? null,
+    net_pct_shares: netPct != null ? round4(netPct * 100) : null,
+    total_insider_shares: act.totalInsiderShares?.raw ?? null,
+  } : null;
+
+  const txField: unknown = result.insiderTransactions?.transactions;
+  const rawTx: any[] = Array.isArray(txField) ? txField : []; // 이상 응답(객체·문자열)이면 빈 목록
+  const transactions: InsiderTransaction[] = rawTx
+    .map((t) => ({
+      filer_name: t.filerName ?? null,
+      relation: t.filerRelation ?? null,
+      text: t.transactionText ?? null,
+      shares: t.shares?.raw ?? null,
+      value: t.value?.raw ?? null,
+      date: t.startDate?.raw ?? null,
+      kind: classifyInsiderText(t.transactionText),
+    }))
+    .sort((a, b) => (b.date ?? 0) - (a.date ?? 0))
+    .slice(0, 5);
+
+  return { activity, transactions };
+}
+
+/**
+ * 내부자 매매 조회 (crumb 인증 — fetchShortInterest 패턴). 401/403 시 재발급 후 1회 재시도.
+ * 실패 시 throw — getInsiderData 의 try/catch 가 error 로 격리한다.
+ */
+export async function fetchInsider(ticker: string, retry = true): Promise<InsiderData> {
+  const { cookie, crumb } = await getYahooAuth();
+  const url = `${YAHOO_INSIDER_URL(ticker)}&crumb=${encodeURIComponent(crumb)}`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": BROWSER_UA, Cookie: cookie },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    if (retry && (res.status === 401 || res.status === 403)) {
+      yahooAuth = null;
+      return fetchInsider(ticker, false);
+    }
+    // ETF·외국 종목 등 내부자 모듈이 없는 종목은 404 — 장애가 아니라 "공시 없음"
+    if (res.status === 404) return { activity: null, transactions: [] };
+    throw new Error(`Yahoo quoteSummary 응답 ${res.status}`);
+  }
+  return parseInsider(await res.json());
 }
 
 export interface ChartData { meta: Record<string, any>; points: Point[]; }
@@ -903,9 +1089,9 @@ function periodLabel(f: FactPick | null): string | null {
   const ym = f.end.slice(0, 7);
   if (f.annual) return `연간 · ${ym} 결산`;
   if (f.start) {
-    const [sy, sm] = f.start.split("-").map(Number);
-    const [ey, em, ed] = f.end.split("-").map(Number);
-    const months = (ey - sy) * 12 + (em - sm) + (ed >= 15 ? 1 : 0);
+    // 일수로 센다 — 52·53주 회계(06-28~09-26 등)는 달 경계와 안 맞아 월 차이로 세면 4개월이 된다
+    const days = (Date.parse(`${f.end}T00:00:00Z`) - Date.parse(`${f.start}T00:00:00Z`)) / 86_400_000 + 1;
+    const months = Math.round(days / 30.4375);
     if (months > 0) return `${months}개월 · ~${ym}`;
   }
   return `~${ym}`;

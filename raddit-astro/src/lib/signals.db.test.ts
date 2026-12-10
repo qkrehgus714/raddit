@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { closeDb, getDb, openReadOnly } from "./db";
 import { saveMentionSnap } from "./history";
 import {
-  _resetSignalState, _setSignalDeps, computeBaseline, computeSignals, getSignals, loadBaseline, recentEvents, saveEvent,
+  _resetSignalState, _setSignalDeps, computeBaseline, computeSignals, getMentionLive, getSignals, loadBaseline, refreshLive, recentEvents, saveEvent,
   setUnrelatedSource, SIGNAL, type SignalDeps,
 } from "./signals";
 import type { MentionItem, SpikeQuote } from "./upstream";
@@ -191,7 +191,7 @@ describe("computeSignals — 1회 계산", () => {
 
   it("레딧 밖 급등 공급원이 있으면 신호 종목은 빼고 받는다", async () => {
     setUnrelatedSource(async (ctx) => [
-      { ticker: "ARQQ", name: null, price: 1, p1: 42.9, p5: 88, mentions: ctx.mentions.get("ARQQ")?.mentions ?? 0,
+      { ticker: "ARQQ", name: null, price: 1, price_session: "regular", regular_price: 1, p1: 42.9, p5: 88, mentions: ctx.mentions.get("ARQQ")?.mentions ?? 0,
         market_state: "REGULAR", p1_overnight: false, source: "screener" },
     ]);
     const p = await computeSignals(deps({ mentions: [mention("ARQQ", 1, 1)] }), NOW * 1000);
@@ -238,5 +238,67 @@ describe("getSignals — 최신 결과 직렬화", () => {
       err.mockRestore();
       _setSignalDeps(null);
     }
+  });
+});
+
+describe("getMentionLive — 지도 실시간 점 (폴러 결과만 쓴다)", () => {
+  const ms = () => [mention("CRWD", 21, 1), mention("NVDA", 558, 404), mention("IONQ", 7, null), mention("LOW", 2, 1)];
+
+  it("계산 전이면 빈 결과", () => {
+    expect(getMentionLive(["NVDA"])).toEqual({ ts: 0, changed_at: 0, m: {} });
+  });
+
+  it("요청한 종목 + 신호·관찰 종목의 [언급, 평소, 순위, 등급]", async () => {
+    await computeSignals(deps({ mentions: ms(), quotes: { CRWD: { day_change_pct: 7.4 }, IONQ: { day_change_pct: 7 } } }), NOW * 1000);
+    const live = getMentionLive(["NVDA", "LOW", "ZZZ"]);
+    expect(live.ts).toBe(NOW);
+    expect(live.m).toEqual({
+      CRWD: [21, 1, 1, "s"],   // 신호는 요청 안 해도 들어온다
+      NVDA: [558, 404, 2, "-"],
+      IONQ: [7, 0, 3, "w"],    // 24시간 전 값 없음 → 평소 0
+    });
+    // 언급 3 미만(LOW)·목록에 없는 종목(ZZZ)은 없다
+    expect(live.m.LOW).toBeUndefined();
+  });
+
+  it("조회는 업스트림을 부르지 않는다", async () => {
+    const fetchMentions = vi.fn(async () => ms());
+    await computeSignals(deps({ mentions: ms(), fetchMentions }), NOW * 1000);
+    for (let i = 0; i < 5; i++) getMentionLive(["NVDA"]);
+    expect(fetchMentions).toHaveBeenCalledTimes(1);
+  });
+
+  it("changed_at 은 언급 값이 실제로 바뀐 계산 시각", async () => {
+    await computeSignals(deps({ mentions: ms() }), NOW * 1000);
+    await computeSignals(deps({ mentions: ms() }), (NOW + 90) * 1000);
+    expect(getMentionLive([])).toMatchObject({ ts: NOW + 90, changed_at: NOW });
+    const m2 = ms(); m2[1] = mention("NVDA", 560, 404);
+    await computeSignals(deps({ mentions: m2 }), (NOW + 180) * 1000);
+    expect(getMentionLive([])).toMatchObject({ ts: NOW + 180, changed_at: NOW + 180 });
+  });
+});
+
+describe("refreshLive — 장외 시간 실시간 점(언급만)", () => {
+  it("시세를 조회하지 않고, 신호 결과는 그대로 둔다", async () => {
+    const fetchQuotes = vi.fn(async (t: string[]) => new Map(t.map(x => [x, quote()])));
+    _setSignalDeps(deps({ mentions: [mention("CRWD", 21, 1)], fetchQuotes }));
+    const before = await getSignals();
+    fetchQuotes.mockClear();
+    await refreshLive(deps({ mentions: [mention("CRWD", 25, 1)], fetchQuotes }), (NOW + 120) * 1000);
+    expect(fetchQuotes).not.toHaveBeenCalled();
+    expect(getMentionLive([]).m.CRWD).toEqual([25, 1, 1, "s"]);
+    expect((await getSignals()).items.map(i => i.mentions)).toEqual(before.items.map(i => i.mentions));
+    _setSignalDeps(null);
+  });
+
+  it("직전 판정 상태로 히스테리시스를 적용한다(상태는 바꾸지 않는다)", async () => {
+    await computeSignals(deps({ mentions: [mention("CRWD", 21, 1)] }), NOW * 1000);
+    // M=15, 평소 5: 새 판정은 없지만 직전이 강이고 ×2 이상·M ≥ 14 → 강 유지
+    await refreshLive(deps({ mentions: [mention("CRWD", 15, 5)] }), (NOW + 120) * 1000);
+    expect(getMentionLive([]).m.CRWD).toEqual([15, 5, 1, "s"]);
+    // 직전 상태가 없으면 같은 값도 신호 아님
+    _resetSignalState();
+    await refreshLive(deps({ mentions: [mention("CRWD", 15, 5)] }), (NOW + 240) * 1000);
+    expect(getMentionLive(["CRWD"]).m.CRWD).toEqual([15, 5, 1, "-"]);
   });
 });

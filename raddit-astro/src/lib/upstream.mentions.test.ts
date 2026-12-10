@@ -81,3 +81,60 @@ describe("fetchMentions — 페이지 일부 실패 허용 (B-3)", () => {
     await expect(fetchMentions("all-stocks")).rejects.toThrow();
   });
 });
+
+describe("fetchMentions — 종목명 HTML 엔티티 (#174)", () => {
+  beforeEach(() => _resetMentionsCache());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("ApeWisdom 이 이스케이프한 name 을 풀어서 준다 — 목록·신호 공통", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      pages: 1, results: [{ rank: 1, ticker: "DJT", name: "Trump Media &amp; Technology Group", mentions: 8, upvotes: 1 }],
+    })));
+    const [it0] = await fetchMentions("all-stocks");
+    expect(it0.name).toBe("Trump Media & Technology Group");
+  });
+});
+
+describe("fetchMentions — 페이지 경계 중복 제거", () => {
+  beforeEach(() => _resetMentionsCache());
+  afterEach(() => vi.unstubAllGlobals());
+
+  /**
+   * 실측(2026-12-10): ApeWisdom 은 언급 수가 같은 종목들의 순서를 페이지 요청마다 다르게 정해,
+   * 동점 구간이 페이지 경계에 걸리면 같은 종목이 1·2페이지에 모두 실린다
+   * (BULL 1p rank 96 · 2p rank 114, LAES 97 · 113). 그대로 이어 붙이면 /api/data 에 두 번 나온다.
+   */
+  it("두 페이지에 같은 티커가 실리면 한 번만, 순위가 앞선 쪽으로 남긴다", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const page = Number(url.match(/page\/(\d+)/)![1]);
+      const results = page === 1
+        ? [
+          { rank: 1, ticker: "TSLA", mentions: 50, upvotes: 9 },
+          { rank: 96, ticker: "BULL", mentions: 4, upvotes: 8 },
+          { rank: 97, ticker: "LAES", mentions: 4, upvotes: 3 },
+        ]
+        : [
+          { rank: 113, ticker: "LAES", mentions: 4, upvotes: 3 },
+          { rank: 114, ticker: "BULL", mentions: 4, upvotes: 8 },
+          { rank: 120, ticker: "AAA", mentions: 3, upvotes: 1 },
+        ];
+      return Response.json({ count: 6, pages: 2, current_page: page, results });
+    }));
+    const items = await fetchMentions("all-stocks");
+    expect(items.map(i => i.ticker)).toEqual(["TSLA", "BULL", "LAES", "AAA"]);
+    expect(items.find(i => i.ticker === "BULL")!.rank).toBe(96);
+    expect(items.find(i => i.ticker === "LAES")!.rank).toBe(97);
+  });
+
+  it("뒤 페이지 쪽 순위가 앞서면 그 항목(필드 전체)으로 바꾼다", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const page = Number(url.match(/page\/(\d+)/)![1]);
+      const results = page === 1
+        ? [{ rank: 96, ticker: "BULL", mentions: 4, upvotes: 8 }]
+        : [{ rank: 90, ticker: "BULL", mentions: 5, upvotes: 11, rank_24h_ago: 150 }];
+      return Response.json({ count: 2, pages: 2, current_page: page, results });
+    }));
+    const items = await fetchMentions("all-stocks");
+    expect(items).toEqual([{ rank: 90, ticker: "BULL", mentions: 5, upvotes: 11, rank_24h_ago: 150 }]);
+  });
+});

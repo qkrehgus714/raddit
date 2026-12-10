@@ -4,7 +4,10 @@ import { createSignal, createEffect, onMount, onCleanup, createMemo, Show, For }
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, createSeriesMarkers } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams, TickMarkFormatter, ISeriesMarkersPluginApi, SeriesMarker } from "lightweight-charts";
 import { computeDivergences } from "../lib/indicators";
+import { alignMentions, overlayReadable, signalDetailRange, toLineData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
 import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBands";
+import { extSessionLabel, fmtPrice, fmtVol, SESSION_TAG, STAGE_NAME, type PriceSession } from "../lib/format";
+import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
 
 // ── 상수 ──
 const FALSE_POSITIVE = new Set(["EU","IQ","RR","LINK","DC","API","LOT","ALL","PR","MA","D","ES","GL","IP","CAT","MU","ON","SO","IT","GO","AN","BE"]);
@@ -20,6 +23,8 @@ const CRYPTO_FILTER_NAMES: Record<string, string> = {
   "ethtrader": "r/ethtrader",
 };
 const isCryptoTicker = (ticker: string) => /-USD$/.test(ticker);
+/** 미국 상장 주식 — Yahoo 는 해외 거래소를 접미사(TSLA.TO·005930.KS)로, 미국 클래스주는 BRK-B 처럼 '-'로 쓴다 */
+const isUSStockTicker = (ticker: string) => !isCryptoTicker(ticker) && !ticker.includes(".");
 const RANGES: [string, string][] = [["min","5분"],["day","일"],["week","주"],["month","월"],["year","년"]];
 const CANDLE_LABEL: Record<string, string> = { min:"5분봉", day:"일봉", week:"주봉", month:"월봉", year:"연봉" };
 
@@ -37,13 +42,6 @@ const COLS = [
 
 // ── 유틸 ──
 type Row = any;
-function fmtVol(v: number | null): string {
-  if (v == null) return "-";
-  if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
-  if (v >= 1e3) return (v / 1e3).toFixed(1) + "K";
-  return String(v);
-}
-function fmtPrice(v: number): string { return "$" + (Math.abs(v) < 1 ? v.toFixed(3) : v.toFixed(2)); }
 function fmtM(v: number | null | undefined): string {
   if (v == null) return "-";
   const sign = v < 0 ? "-" : "";
@@ -53,6 +51,29 @@ function fmtM(v: number | null | undefined): string {
   if (a >= 1e6) return sign + "$" + (a / 1e6).toFixed(1) + "M";
   if (a >= 1e3) return sign + "$" + (a / 1e3).toFixed(1) + "K";
   return sign + "$" + a.toFixed(0);
+}
+/** 내부자 거래 유형 라벨 (#91) — upstream.classifyInsiderText 결과 */
+const INSIDER_KIND: Record<string, string> = {
+  sale: "매도", purchase: "매수", exercise: "옵션 행사", award: "주식 보상", gift: "증여", other: "기타",
+};
+/** epoch sec → "YYYY-MM-DD" (UTC — Yahoo 공시일은 자정 UTC) */
+function ymdUTC(ts: number | null): string | null {
+  return ts ? new Date(ts * 1000).toISOString().slice(0, 10) : null;
+}
+/**
+ * 정규장 종가 대비 장외 등락 배지 HTML (#111). 장외 데이터가 없으면 빈 문자열.
+ * 목록 표(데스크톱·모바일 공용)와 상세 모달이 모두 이 함수로 그린다.
+ * 야간(OVERNIGHT)은 거래가 얇은 ATS 체결가라 "야간" 라벨에 night 클래스를 더해 구분한다.
+ */
+function extChgHtml(d: Row): string {
+  const label = extSessionLabel(d.session);
+  if (!label || d.extChg == null) return "";
+  const night = d.session === "OVERNIGHT";
+  const cls = (d.extChg > 0 ? "up" : d.extChg < 0 ? "down" : "flat") + (night ? " night" : "");
+  const sign = d.extChg > 0 ? "+" : "";
+  const note = night ? " · 야간 거래 — 거래가 얇아 참고용" : "";
+  const title = d.extPrice != null ? ` title="${label} ${fmtPrice(d.extPrice)}${note}"` : "";
+  return `<span class="ext-chg ${cls}"${title}>${label} ${sign}${d.extChg.toFixed(1)}%</span>`;
 }
 function rankMove(d: Row): { cls: string; txt: string } {
   if (!d.rank_24h_ago) return { cls: "new", txt: "NEW" };
@@ -107,32 +128,25 @@ export default function Dashboard() {
     ticker: string; name: string | null; stage: Stage; level: Level;
     mentions: number; baseline: number; baseline_src: "7d" | "24h"; ratio: number; delta: number;
     accel_1h: number | null; rank: number; rank_24h_ago: number | null;
-    price: number | null; p1: number | null; p5: number | null; market_state: string | null;
+    price: number | null; price_session?: PriceSession | null; regular_price?: number | null;
+    p1: number | null; p5: number | null; market_state: string | null;
     p1_overnight?: boolean; flags: string[]; first_seen: number | null; stage_since: number | null; prev_stage: Stage | null;
     news: "none" | "recent" | "unknown" | null; news_title: string | null; news_url: string | null;
     short_vol_pct: number | null;
   }
   interface UnrelatedRow {
-    ticker: string; name: string | null; price: number | null; p1: number | null; p5: number | null;
+    ticker: string; name: string | null; price: number | null; price_session?: PriceSession | null; regular_price?: number | null;
+    p1: number | null; p5: number | null;
     mentions: number; market_state: string | null; p1_overnight?: boolean; source: "watch" | "screener"; short_vol_pct: number | null;
   }
-  type Segment = "all" | Stage | "unrelated";
   const [sigRows, setSigRows] = createSignal<SignalRow[]>([]);
   const [sigUnrelated, setSigUnrelated] = createSignal<UnrelatedRow[]>([]);
-  const [sigAt, setSigAt] = createSignal("");
-  const [sigBaseline, setSigBaseline] = createSignal<{ mode: string; coverage_7d: number; days?: number } | null>(null);
-  /** 기준선 라벨 — "7일"이 아니라 실제로 쌓인 일수 (S1). */
-  const baselineLabel = () => {
-    const d = sigBaseline()?.days;
-    return d != null && d > 0 ? `최근 ${d}일 평균 (지난 24시간 제외)` : "최근 며칠 평균 (지난 24시간 제외)";
-  };
   // 23/5 거래(2026-12-06~): 서버가 ET 벽시계로 판정한 현재 세션. 야간 가격은 참고용으로 구분해 보인다.
   type Session = "overnight" | "pre" | "regular" | "post" | "closed";
   const [sigSession, setSigSession] = createSignal<Session | null>(null);
   const [sigErr, setSigErr] = createSignal("");
   const [sigLoading, setSigLoading] = createSignal(false);
-  const [segment, setSegment] = createSignal<Segment>("all");
-  const [watchOpen, setWatchOpen] = createSignal(false);
+  const [unrelOpen, setUnrelOpen] = createSignal(false);
 
   const loadSignals = async () => {
     setSigLoading(true);
@@ -142,8 +156,6 @@ export default function Dashboard() {
       const d = await res.json();
       setSigRows(d.items ?? []);
       setSigUnrelated(d.unrelated ?? []);
-      setSigAt(d.generated_at ?? "");
-      setSigBaseline(d.baseline ?? null);
       setSigSession(d.session ?? null);
       setSigErr("");
     } catch {
@@ -161,19 +173,8 @@ export default function Dashboard() {
     onCleanup(() => clearInterval(id));
   });
 
-  const STAGE_LABEL: Record<Stage, string> = { early: "🟢 조기", active: "🟠 진행", down: "🔵 언급↑가격↓" };
-  const STAGE_SHORT: Record<Stage, string> = { early: "조기", active: "진행", down: "언급↑가격↓" };
-  const STAGE_HINT: Record<Stage, string> = {
-    early: "언급↑ · 가격 아직", active: "언급↑ · 가격↑", down: "악재·실적 반응 가능",
-  };
-  const sigMain = createMemo(() => sigRows().filter(r => r.level !== "watch"
-    && (segment() === "all" || segment() === r.stage)));
-  const sigWatch = createMemo(() => sigRows().filter(r => r.level === "watch"
-    && (segment() === "all" || segment() === r.stage)));
-  const segCount = (seg: Segment) => seg === "unrelated" ? sigUnrelated().length
-    : sigRows().filter(r => r.level !== "watch" && (seg === "all" || r.stage === seg)).length;
   const SESSION_LABEL: Record<Session, string> = {
-    overnight: "🌙 야간 거래 중 · 가격은 참고용", pre: "프리마켓 · 가격은 참고용", regular: "정규장",
+    overnight: "야간 거래 중 · 가격은 참고용", pre: "프리마켓 · 가격은 참고용", regular: "정규장",
     post: "애프터마켓 · 가격은 참고용", closed: "휴장",
   };
   /** 당일(p1) 칸 툴팁 — 어떤 세션 가격이 섞였는지 밝힌다. */
@@ -185,54 +186,12 @@ export default function Dashboard() {
     <Show when={props.on}><br /><span class="sig-flag sig-night" title="야간 세션 가격 — 거래가 얇아 참고용">야간</span></Show>
   );
   const fmtPct = (v: number | null) => v == null ? "-" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+  /** 가격 + 어떤 세션 가격인지. 정규장이면 태그 없음. */
+  const PriceCell = (props: { price: number | null; session?: PriceSession | null }) => (
+    <>{props.price != null ? fmtPrice(props.price) : "-"}<Show when={props.session && props.session !== "regular"}>
+      <br /><span class="sig-flag" title="장외 체결가 — 거래가 얇아 참고용">{SESSION_TAG[props.session!]}</span></Show></>
+  );
   const pctClass = (v: number | null) => `pill ${v == null || v === 0 ? "flat" : v > 0 ? "up" : "down"}`;
-  const SignalTr = (props: { r: SignalRow }) => {
-    const r = props.r;
-    const rankDelta = r.rank_24h_ago != null ? r.rank_24h_ago - r.rank : null;
-    return (
-      <tr tabindex="0" classList={{ "sig-watch": r.level === "watch" }}
-        onClick={() => openDetail(r.ticker, r.name ?? undefined)}
-        onKeyDown={(e) => { if (e.key === "Enter") openDetail(r.ticker, r.name ?? undefined); }}>
-        <td><span class={`stage ${r.stage}`} title={STAGE_HINT[r.stage]}>{STAGE_LABEL[r.stage]}</span>
-          <Show when={r.level === "strong"}><br /><span class="pill new" title="언급 20 이상 · 평소의 5배 이상">강</span></Show></td>
-        <td class="left"><span class="tk">{r.ticker}</span>
-          <For each={r.flags}>{(f) => (
-            <span class="sig-flag" title={f === "word_ticker" ? "일반 단어와 겹쳐 잘못 집계될 수 있는 티커" : f === "etf" ? "거시 이슈 반응일 수 있음" : "최근 1시간 언급이 빠르게 늘고 있음"}>
-              {f === "etf" ? "ETF" : f === "word_ticker" ? "단어 티커" : "가속 중"}</span>
-          )}</For>
-          <br /><span class="name">{r.name || ""}</span></td>
-        <td><strong>{r.mentions}</strong>
-          <span class={r.baseline_src === "7d" ? "dim" : "sig-temp"} title={r.baseline_src === "7d" ? baselineLabel() : "이력이 2일치 쌓이기 전 임시 기준선 (하루 전 24시간 언급)"}>
-            {" · 평소 "}{r.baseline.toFixed(r.baseline < 10 ? 1 : 0)}{r.baseline_src === "7d" ? "" : " (전일)"}
-          </span>
-          <br /><span class="dim">×{r.ratio.toFixed(1)}</span></td>
-        <td>{rankDelta != null
-          ? <span class={`pill ${rankDelta > 0 ? "up" : rankDelta < 0 ? "down" : "flat"}`}>
-              {rankDelta > 0 ? "▲" + rankDelta : rankDelta < 0 ? "▼" + (-rankDelta) : "—"}</span>
-          : <span class="pill new">NEW</span>}</td>
-        <td><span class={pctClass(r.p1)} title={p1Title(r.market_state, r.p1_overnight)}>{fmtPct(r.p1)}</span><OvernightTag on={r.p1_overnight} /></td>
-        <td><span class={pctClass(r.p5)}>{fmtPct(r.p5)}</span></td>
-        <td class="left dim">{r.first_seen != null
-          ? <>{agoText(r.first_seen)}{r.prev_stage ? <><br />{STAGE_SHORT[r.prev_stage]} → {STAGE_SHORT[r.stage]}</> : null}</>
-          : "-"}</td>
-        <td class="left">{r.news === "none"
-          ? <span class="news-badge">뉴스 없음</span>
-          : r.news === "recent"
-            ? <a class="news-badge has" href={r.news_url ?? "#"} target="_blank" rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()} title={r.news_title ?? ""}>뉴스 있음</a>
-            : r.news === "unknown" ? <span class="news-badge">확인 실패</span> : <span class="dim">-</span>}</td>
-        <td>{r.short_vol_pct != null
-          ? (r.short_vol_pct >= 40 ? <span class="pill down">{r.short_vol_pct.toFixed(0)}%</span>
-            : <span class="dim">{r.short_vol_pct.toFixed(0)}%</span>)
-          : <span class="dim">-</span>}</td>
-      </tr>
-    );
-  };
-  const agoText = (sec: number | null) => {
-    if (sec == null) return "";
-    const m = Math.max(0, Math.round((Date.now() / 1000 - sec) / 60));
-    return m < 60 ? `${m}분 전` : `${Math.floor(m / 60)}시간 전`;
-  };
 
   // 상세 모달
   const [dlgOpen, setDlgOpen] = createSignal(false);
@@ -250,6 +209,22 @@ export default function Dashboard() {
   const [chartDim, setChartDim] = createSignal(false);
   const [chartMsg, setChartMsg] = createSignal("");
   const [showDiv, setShowDiv] = createSignal(true);
+  // 레딧 언급 겹침 (#187) — 종목별 시간 언급 이력(/api/mention-series)을 봉 시각에 맞춰 왼쪽 축에
+  const [showMention, setShowMention] = createSignal(true);
+  const [mentionNote, setMentionNote] = createSignal("");
+  /** 언급 선을 실제로 그렸는가 — 범례·차트 높이·5분봉 전환 버튼을 여기에 맞춘다 */
+  const [menDrawn, setMenDrawn] = createSignal(false);
+  const [menSwitch, setMenSwitch] = createSignal(false);
+  /** 서버 언급 이력 첫 시각 — 신호 탭에서 연 상세의 기본 범위를 정한다 */
+  let mentionSince: number | null = null;
+  /** 받은 언급 이력. err=true 는 조회 실패 — 정상적인 빈 이력("이력 없는 종목")과 구분한다 */
+  let mentionData: { ticker: string; data: MentionSeriesData & { since: number | null } | null; err: boolean; at: number } | null = null;
+  /** 신호 탭에서 자동으로 고른 범위인 종목 — 이력 길이를 받은 뒤 보정한다. 사용자가 범위를 누르면 비운다. */
+  let autoRangeTicker: string | null = null;
+  /** 열린 상세에서 언급 이력을 다시 받는 주기 — 서버 캐시(300초)와 맞춘다 */
+  const MENTION_REFRESH_MS = 300_000;
+  let mentionByTime = new Map<number, OverlayPoint>();
+  let mentionSeq = 0;
   const [bidAskPct, setBidAskPct] = createSignal<number | null>(null);
 
   // 게시물
@@ -271,6 +246,18 @@ export default function Dashboard() {
   }
   const [shortD, setShortD] = createSignal<ShortData | null>(null);
   const [shortLoading, setShortLoading] = createSignal(false);
+  // 내부자 매매 (#91) — /api/insider (Yahoo 가 집계한 SEC Form 4 6개월 요약 + 최근 거래)
+  interface InsiderData {
+    activity: { period: string | null; buy_count: number | null; buy_shares: number | null;
+      sell_count: number | null; sell_shares: number | null; net_shares: number | null;
+      net_pct_shares: number | null; total_insider_shares: number | null } | null;
+    transactions: { filer_name: string | null; relation: string | null; text: string | null;
+      shares: number | null; value: number | null; date: number | null;
+      kind: "sale" | "purchase" | "exercise" | "award" | "gift" | "other" }[];
+    error: string | null;
+  }
+  const [insiderD, setInsiderD] = createSignal<InsiderData | null>(null);
+  const [insiderLoading, setInsiderLoading] = createSignal(false);
   const [stSent, setStSent] = createSignal<{bullish_pct:number|null; messages:{body:string;username:string;ts:number|null;sentiment:string|null}[]; total:number; tagged:number} | null>(null);
   const [stEmpty, setStEmpty] = createSignal("");
   const [stEnabled, setStEnabled] = createSignal(false);
@@ -297,6 +284,9 @@ export default function Dashboard() {
   let ma50Series: ISeriesApi<"Line"> | null = null;
   let bbUpSeries: ISeriesApi<"Line"> | null = null;
   let bbLowSeries: ISeriesApi<"Line"> | null = null;
+  let menMSeries: ISeriesApi<"Line"> | null = null;
+  let menBSeries: ISeriesApi<"Line"> | null = null;
+  let menKSeries: ISeriesApi<"Line"> | null = null;
   let dlgSeq = 0;
   let dlgTimer: ReturnType<typeof setTimeout> | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -375,6 +365,10 @@ export default function Dashboard() {
         price: d.quote ? d.quote.price : null,
         chg: d.quote ? d.quote.day_change_pct : null,
         vol: d.quote ? d.quote.volume : null,
+        // 장외 시세 (#111) — 정규장 등락률은 장외에 고정되므로 별도 칸으로 병기
+        session: d.quote ? d.quote.market_state ?? null : null,
+        extChg: d.quote ? d.quote.ext_change_pct ?? null : null,
+        extPrice: d.quote ? d.quote.ext_price ?? null : null,
         bidAskPct: d.buy_ratio_pct ?? null,
         bidAskTotal: d.bidAskTotal ?? null,
       }));
@@ -418,7 +412,7 @@ export default function Dashboard() {
   });
 
   const boardTitle = createMemo(() => {
-    if (viewMode() === "signals") return "📡 레딧 언급 급증 신호";
+    if (viewMode() === "signals") return "레딧 언급 급증 신호";
     const themeSuffix = themeVal() !== "all" ? ` · ${themeVal()}` : "";
     if (marketVal() === "crypto") {
       const name = CRYPTO_FILTER_NAMES[filterVal()] || filterVal();
@@ -477,6 +471,10 @@ export default function Dashboard() {
     ma50Series?.applyOptions({ color: cssVar("--ma-slow") });
     bbUpSeries?.applyOptions({ color: ink3 });
     bbLowSeries?.applyOptions({ color: ink3 });
+    chart.applyOptions({ leftPriceScale: { borderColor: line } });
+    menMSeries?.applyOptions({ color: cssVar("--mention") });
+    menBSeries?.applyOptions({ color: cssVar("--mention-b") });
+    menKSeries?.applyOptions({ color: cssVar("--mention-k") });
   }
 
   function ensureChart() {
@@ -493,19 +491,21 @@ export default function Dashboard() {
       rightPriceScale: { borderColor: line },
       timeScale: { borderColor: line, timeVisible: true, secondsVisible: false },
       grid: { vertLines: { color: line }, horzLines: { color: line } },
+      // 가격 포맷은 시리즈별(priceFormat custom)로 준다. 전역 priceFormatter 는 거래량 축까지
+      // $9191500.00 처럼 달러로 찍었다 (#174).
       localization: {
-        priceFormatter: (p: number) => fmtPrice(p),
         timeFormatter: (t: number) => currentTipFmt.format(new Date(t * 1000)),
       },
     });
     const up = cssVar("--up"), down = cssVar("--down");
     candleSeries = chart.addSeries(CandlestickSeries, {
+      priceFormat: { type: "custom", formatter: fmtPrice, minMove: 0.001 },
       upColor: up, downColor: down, borderUpColor: up, borderDownColor: down, wickUpColor: up, wickDownColor: down,
     });
     sessionBands = new SessionBandsPrimitive(cssVar("--session-tint"));
     candleSeries.attachPrimitive(sessionBands);
     divMarkers = createSeriesMarkers(candleSeries, []);
-    volSeries = chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceScaleId: "", color: cssVar("--bar") });
+    volSeries = chart.addSeries(HistogramSeries, { priceFormat: { type: "custom", formatter: fmtVol }, priceScaleId: "", color: cssVar("--bar") });
     chart.priceScale("").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     // 오버레이(MA/BB)는 가격 스케일 자동범위 산정에서 제외 — 캔들 데이터만으로 Y축을 정해
     // 넓은 BB 밴드가 캔들을 찌그러뜨리는 것을 방지 (구 Canvas 차트와 동일 동작: 오버레이는 clip)
@@ -514,12 +514,26 @@ export default function Dashboard() {
     ma50Series = chart.addSeries(LineSeries, { color: cssVar("--ma-slow"), lineWidth: 2, lineStyle: LineStyle.Dotted, ...lineOpts });
     bbUpSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
     bbLowSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
+    // 레딧 언급은 단위가 달라(회) 왼쪽 축에 따로 — 거래량 막대(아래 18%) 위로 그린다
+    // 언급 수는 음수가 없다 — 자동 범위 하한을 0 에 붙이고, 여백에 생기는 음수 눈금은 비운다
+    const menFmt = { type: "custom" as const, formatter: (v: number) => (v < 0 ? "" : `${Math.round(v)}회`), minMove: 0.1 };
+    const menScale = (base: () => any) => {
+      const r = base();
+      return r ? { ...r, priceRange: { minValue: 0, maxValue: Math.max(r.priceRange.maxValue, 4) } } : r;
+    };
+    const menOpts: any = { priceScaleId: "left", priceFormat: menFmt, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: menScale };
+    menKSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-k"), lineWidth: 1, lineStyle: LineStyle.SparseDotted, lastValueVisible: false, ...menOpts });
+    menBSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-b"), lineWidth: 1, lineStyle: LineStyle.Dashed, lastValueVisible: false, ...menOpts });
+    // 마지막 값 배지는 두지 않는다 — 왼쪽 축 라벨이 겹쳐 어지러웠다(#189). 값은 툴팁으로.
+    menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lastValueVisible: false, ...menOpts });
+    chart.priceScale("left").applyOptions({ scaleMargins: MEN_BAND.mention, borderColor: line });
     chart.subscribeCrosshairMove(onCrosshair);
   }
 
   function destroyChart() {
     if (chart) { chart.remove(); chart = null; }
     candleSeries = volSeries = ma20Series = ma50Series = bbUpSeries = bbLowSeries = null;
+    menMSeries = menBSeries = menKSeries = null;
     divMarkers = null;
     baselineLine = null;
     sessionBands = null;
@@ -536,6 +550,7 @@ export default function Dashboard() {
     ma50Series?.setData([]);
     bbUpSeries?.setData([]);
     bbLowSeries?.setData([]);
+    clearMentions();
     if (baselineLine && candleSeries) { candleSeries.removePriceLine(baselineLine); baselineLine = null; }
     setChartMsg(msg || "");
     setChartMeta("");
@@ -562,8 +577,16 @@ export default function Dashboard() {
     const sub = document.createElement("span");
     sub.textContent = currentTipFmt.format(new Date((param.time as number) * 1000)) + (vd?.value ? " · 거래량 " + fmtVol(vd.value) : "");
     tip.append(strong, ohlc, sub);
+    const mp = showMention() ? mentionByTime.get(param.time as number) : undefined;
+    if (mp) {
+      const men = document.createElement("span");
+      men.className = "tip-men";
+      men.textContent = `레딧 언급 ${mp.m}회` + (mp.b != null ? ` · 평소 ${mp.b.toFixed(1)}회` : "");
+      tip.append(men);
+    }
+    const lift = mp ? 82 : 64;
     tip.style.left = Math.min(param.point.x + 12, wrap.clientWidth - tip.offsetWidth - 8) + "px";
-    tip.style.top = (param.point.y - 64 < 4 ? param.point.y + 14 : param.point.y - 64) + "px";
+    tip.style.top = (param.point.y - lift < 4 ? param.point.y + 14 : param.point.y - lift) + "px";
   }
 
   const axisTickFormatter = (range: string): TickMarkFormatter => (time, tickType) => {
@@ -614,7 +637,7 @@ export default function Dashboard() {
     currentTipFmt = new Intl.DateTimeFormat("ko-KR", { timeZone: KST_TZ, ...(TIP_OPT[data.range] || TIP_OPT.day) });
 
     const minPrice = Math.min(...pts.map((p: any) => p.l != null ? p.l : p.c));
-    candleSeries.applyOptions({ priceFormat: { type: "price", precision: minPrice < 1 ? 3 : 2, minMove: minPrice < 1 ? 0.001 : 0.01 } });
+    candleSeries.applyOptions({ priceFormat: { type: "custom", formatter: fmtPrice, minMove: minPrice < 1 ? 0.001 : 0.01 } });
 
     candleSeries.setData(pts.map((p: any) => ({
       time: p.t as UTCTimestamp,
@@ -663,6 +686,7 @@ export default function Dashboard() {
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     divMarkers?.setMarkers(showDiv() ? markers : []);
 
+    drawMentions();
     chart.timeScale().fitContent();
 
     const highs = pts.map((p: any) => p.h != null ? p.h : p.c);
@@ -677,16 +701,140 @@ export default function Dashboard() {
     );
   }
 
+  // ── 레딧 언급 겹침 (#187) ──
+  /**
+   * 언급 띠 (#189): 언급 선을 그릴 땐 차트를 위아래로 나눈다 — 위 띠에 언급, 가운데 캔들, 아래 거래량.
+   * 같은 높이에 겹치면 언급 선이 캔들을 가로질러 가격 신호처럼 읽혔다.
+   */
+  const MEN_BAND = {
+    mention: { top: 0.03, bottom: 0.75 },
+    candleWith: { top: 0.3, bottom: 0.2 },
+    candleWithout: { top: 0.2, bottom: 0.1 }, // lightweight-charts 기본값
+  };
+
+  /**
+   * 왼쪽(언급) 축 켜고 끄기. lightweight-charts 5.3 은 오버레이 시리즈(거래량)의 마지막 값 라벨을
+   * 보이는 모든 축에 그린다(_backLabels → 오버레이는 어느 축이든 라벨을 돌려준다). 그래서 왼쪽 축이
+   * 보이는 동안엔 거래량 라벨·가격선을 끈다 — 거래량은 툴팁에 있다 (#189).
+   */
+  function setLeftAxis(visible: boolean) {
+    chart?.applyOptions({ leftPriceScale: { visible } });
+    volSeries?.applyOptions({ lastValueVisible: !visible, priceLineVisible: !visible });
+  }
+
+  function clearMentions() {
+    menMSeries?.setData([]); menBSeries?.setData([]); menKSeries?.setData([]);
+    mentionByTime = new Map();
+    setMenDrawn(false); setMenSwitch(false);
+    setLeftAxis(false);
+    candleSeries?.priceScale().applyOptions({ scaleMargins: MEN_BAND.candleWithout });
+  }
+
+  /** 지금 차트 봉에 언급 선을 맞춰 그린다. 봉·언급 둘 중 하나라도 없으면 비운다. */
+  function drawMentions() {
+    if (!chart || !menMSeries) return;
+    const data = lastChartData;
+    const mine = mentionData && mentionData.ticker === dlgTicker() ? mentionData : null;
+    const md = mine?.data ?? null;
+    clearMentions();
+    if (!showMention()) { setMentionNote(""); return; }
+    if (mine?.err) { setMentionNote("레딧 언급 이력을 불러오지 못했습니다"); return; }
+    if (!md) { setMentionNote(""); return; }
+    if (!md.t.length || md.m.every(v => v == null)) { setMentionNote("저장된 레딧 언급 이력이 없는 종목입니다"); return; }
+    if (!data?.points?.length) { setMentionNote(""); return; }
+    const pts = alignMentions(md, data.points.map((p: any) => p.t as number), data.range);
+    const vals = pts.filter((p): p is OverlayPoint => "m" in p);
+    const since = md.since != null ? new Intl.DateTimeFormat("ko-KR", { timeZone: KST_TZ, month: "numeric", day: "numeric" }).format(new Date(md.since * 1000)) : "";
+    if (!overlayReadable(data.range, vals.length)) {
+      // 일·주·월·년에서 몇 봉뿐이면 선이 잡음처럼 읽힌다 — 그리지 않고 5분봉을 권한다. 이력이 쌓이면 저절로 그려진다.
+      const coarse = data.range !== "min";
+      setMentionNote(coarse
+        ? `언급 이력이 ${since}부터라 이 범위에선 장 마감 기준 ${vals.length}봉뿐이어서 선을 그리지 않습니다 (10봉부터 표시)`
+        : `이 구간에는 레딧 언급 이력이 없습니다 (이력 ${since}부터)`);
+      setMenSwitch(coarse);
+      return;
+    }
+    // 공백 칸은 lightweight-charts 가 앞뒤를 이어 버리므로 toLineData 가 공백 앞 점을 투명하게 해 끊는다
+    const line = (f: (p: OverlayPoint) => number | null) =>
+      toLineData(pts, f).map(d => ({ ...d, time: d.time as UTCTimestamp }));
+    menMSeries.setData(line(p => p.m));
+    menBSeries!.setData(line(p => p.b));
+    menKSeries!.setData(line(p => p.k));
+    mentionByTime = new Map(vals.map(p => [p.time, p]));
+    candleSeries?.priceScale().applyOptions({ scaleMargins: MEN_BAND.candleWith });
+    // 좁은 화면에선 왼쪽 축 눈금을 숨겨 캔들 폭을 지킨다 — 값은 툴팁으로
+    const narrow = (chartWrapRef?.clientWidth ?? 999) < 480;
+    setLeftAxis(!narrow);
+    setMenDrawn(true);
+    setMentionNote(data.range === "min" ? `이력 ${since}부터` : `장 마감(16:00 ET) 시각 값 · 이력 ${since}부터`);
+  }
+
+  /** 언급 이력 조회. 같은 종목을 다시 받을 때(주기 갱신)는 받는 동안 기존 선을 그대로 둔다. */
+  async function loadMentions(ticker: string) {
+    const seq = ++mentionSeq;
+    if (mentionData?.ticker !== ticker) mentionData = null;
+    try {
+      const res = await fetch(`/api/mention-series?ticker=${encodeURIComponent(ticker)}`);
+      const d = await res.json();
+      if (seq !== mentionSeq) return;
+      if (!res.ok) throw new Error(d.error || res.status);
+      mentionData = { ticker, data: d, err: false, at: Date.now() };
+      if (d.since != null) mentionSince = d.since;
+    } catch {
+      if (seq !== mentionSeq) return;
+      // 갱신 실패면 받아 둔 이력을 그대로 쓴다. 처음부터 실패한 경우만 오류로 표시
+      if (mentionData?.ticker === ticker && mentionData.data) { mentionData.at = Date.now(); return; }
+      mentionData = { ticker, data: null, err: true, at: Date.now() };
+      // 자동 범위 보정 대상은 남겨 둔다 — 주기 재시도가 성공하면 그때 보정한다
+      drawMentions();
+      return;
+    }
+    // 신호 탭에서 자동으로 고른 범위를 실제 이력 길이로 보정 (사용자가 범위를 고르지 않았을 때만).
+    // 성공한 응답에서만 — 실패로 대상을 지우면 재시도가 성공해도 보정하지 못한다
+    if (autoRangeTicker === ticker && dlgTicker() === ticker) {
+      autoRangeTicker = null;
+      const want = signalDetailRange(mentionSince, Date.now() / 1000);
+      if (want !== dlgRange()) { setDlgRange(want); loadDetail(); return; }
+    }
+    drawMentions();
+  }
+
   // ── 상세 모달 ──
-  function openDetail(ticker: string, fallbackName?: string) {
+  /** 신호에서 연 상세가 보일 레딧·가격 문맥 — 목록 탭($5 필터)에 없는 종목도 있다. */
+  interface DetailCtx { reddit: string; price: number | null; session: PriceSession | null; regular: number | null; }
+  /**
+   * 지도에서 연 상세 — 언급 숫자는 지도와 같은 시각(정시 이력)으로 맞추고, 단계·가격은 신호 행에서.
+   * 신호 행(90초 갱신)의 언급을 쓰면 지도에서 본 숫자와 어긋나 보인다.
+   */
+  const openFromMap = (p: MapPick, inf: MapSigInfo | null) => {
+    const row = sigRows().find(r => r.ticker === p.ticker);
+    const reddit = p.m != null && p.b != null && p.ratio != null
+      ? `레딧 24시간(${p.at}): 언급 ${p.m}회 · 평소 ${p.b.toFixed(1)}회 · ×${p.ratio.toFixed(1)}${p.rank != null ? ` · 레딧 ${p.rank}위` : ""}${row ? (p.now ? ` · ${STAGE_NAME[row.stage]}` : ` (현재 단계: ${STAGE_NAME[row.stage]})`) : ""}`
+      : "이 시각 레딧 언급 상위 목록에 없는 종목";
+    openDetail(p.ticker, (row?.name ?? inf?.name) ?? undefined,
+      { reddit, price: row?.price ?? null, session: row?.price_session ?? null, regular: row?.regular_price ?? null },
+      signalDetailRange(mentionSince, Date.now() / 1000), true);
+  };
+  /** 장외가 표시: 상세 차트의 현재가는 정규장 가격이라, 신호의 장외가를 따로 밝힌다. */
+  const [dlgExtPrice, setDlgExtPrice] = createSignal("");
+
+  /** autoRange: 범위를 언급 이력 길이로 고른 경우(신호 탭) — 이력 길이를 받은 뒤 한 번 보정한다 */
+  function openDetail(ticker: string, fallbackName?: string, ctx?: DetailCtx, range = "day", autoRange = false) {
     const d = rows().find(r => r.ticker === ticker) || null;
-    setDlgTicker(ticker); setDlgRange("day");
+    setDlgTicker(ticker); setDlgRange(range);
+    autoRangeTicker = autoRange ? ticker : null;
     setDlgName((d && d.name) || fallbackName || "");
     setDlgPrice(d && d.price != null ? fmtPrice(d.price) : "");
-    setDlgChgHtml(d && d.chg != null
+    // 장외 배지(#111)는 정규장 등락률이 없어도(spark 전일 종가 결손) 단독으로 보여 준다
+    setDlgChgHtml((d && d.chg != null
       ? `<span class="pill ${d.chg > 0 ? "up" : d.chg < 0 ? "down" : "flat"}">${(d.chg > 0 ? "+" : "") + d.chg.toFixed(2)}%</span>`
-      : "");
-    if (d) {
+      : "") + (d ? extChgHtml(d) : ""));
+    setDlgExtPrice(ctx && ctx.price != null && ctx.session && ctx.session !== "regular"
+      ? `${SESSION_TAG[ctx.session]} ${fmtPrice(ctx.price)} (참고)` : "");
+    if (ctx) {
+      setDlgRedditInfo(ctx.reddit);
+      if (!d && ctx.regular != null) setDlgPrice(fmtPrice(ctx.regular));
+    } else if (d) {
       const mv = rankMove(d);
       setDlgRedditInfo(`레딧 24시간: 언급 ${d.mentions}회 · 업보트 ${d.upvotes} · 순위변동 ${mv.txt}`);
     } else {
@@ -697,17 +845,21 @@ export default function Dashboard() {
     setDlgOpen(true);
     document.body.classList.add("modal-open");
     clearChart();
+    setMentionNote("");
     loadDetail();
+    loadMentions(ticker);
     loadPosts(ticker);
-    // 펀더멘털(SEC EDGAR)·공매도(FINRA)는 주식 전용 개념 — 크립토 티커는 조회하지 않음
+    // 펀더멘털(SEC EDGAR)·공매도(FINRA)·내부자 매매(Yahoo)는 주식 전용 개념 — 크립토 티커는 조회하지 않음
     if (!isCryptoTicker(ticker)) {
       loadFundamentals(ticker);
       loadShort(ticker);
+      // 내부자 매매는 SEC Form 4 기반 — 미국 상장 주식만
+      if (isUSStockTicker(ticker)) loadInsider(ticker);
     }
   }
 
   function closeDetail() {
-    setDlgTicker(""); dlgSeq++;
+    setDlgTicker(""); dlgSeq++; mentionSeq++; mentionData = null; autoRangeTicker = null;
     clearTimeout(dlgTimer!); dlgTimer = null;
     lastChartData = null;
     hideTip();
@@ -730,10 +882,16 @@ export default function Dashboard() {
         setDlgPrice(fmtPrice(data.price));
         if (data.range === "min" && data.prev_close) {
           const chg = (data.price - data.prev_close) / data.prev_close * 100;
-          setDlgChgHtml(`<span class="pill ${chg > 0 ? "up" : chg < 0 ? "down" : "flat"}">${(chg > 0 ? "+" : "") + chg.toFixed(2)}%</span>`);
+          // 60초 자동 갱신마다 여기서 pill을 다시 만들므로 장외 배지(#111)도 함께 붙여야
+          // openDetail이 붙여둔 배지가 지워지지 않는다
+          const row = rows().find(r => r.ticker === ticker);
+          setDlgChgHtml(`<span class="pill ${chg > 0 ? "up" : chg < 0 ? "down" : "flat"}">${(chg > 0 ? "+" : "") + chg.toFixed(2)}%</span>`
+            + (row ? extChgHtml(row) : ""));
         }
       }
       drawChart(data);
+      // 열린 상세(5분봉 60초 갱신 등)에서도 새 정시 스냅샷을 반영 — 서버 캐시 주기마다 다시 받는다
+      if (mentionData?.ticker === ticker && Date.now() - mentionData.at > MENTION_REFRESH_MS) loadMentions(ticker);
       renderAnalysis(data.analysis || {});
       setBidAskPct(data.buy_ratio_pct ?? null);
       setDlgStatus(`${data.generated_at} 갱신 · ${data.exchange || ""} ${data.currency || ""}` + (range === "min" ? " · 60초마다 자동 갱신" : ""));
@@ -823,6 +981,28 @@ export default function Dashboard() {
       if (dlgTicker() === ticker) setShortLoading(false);
     }
   }
+
+  // ── 내부자 매매 (#91) ── 실패해도 다른 패널 영향 없음.
+  // 같은 티커를 다시 열어도 이전 응답이 덮지 않도록 요청 순번으로 최신 요청만 반영하고,
+  // 네트워크가 멈춰도 로딩이 끝나도록 15초 타임아웃을 건다.
+  let insiderSeq = 0;
+  async function loadInsider(ticker: string) {
+    const seq = ++insiderSeq;
+    setInsiderD(null); setInsiderLoading(true);
+    try {
+      const res = await fetch(`/api/insider?ticker=${encodeURIComponent(ticker)}`, { signal: AbortSignal.timeout(15000) });
+      const data = await res.json();
+      if (seq !== insiderSeq) return;
+      if (!res.ok) throw new Error(data.error || res.status);
+      setInsiderD(data);
+    } catch {
+      if (seq !== insiderSeq) return;
+      setInsiderD({ activity: null, transactions: [], error: "불러오기 실패" });
+    } finally {
+      if (seq === insiderSeq) setInsiderLoading(false);
+    }
+  }
+
 
   /** 잔고 보고 기준일 epoch sec → "MM/DD" (UTC — Yahoo 가 자정 UTC 로 준다) */
   const siAsOf = () => {
@@ -1055,7 +1235,7 @@ export default function Dashboard() {
         <div class="view-toggle" role="group" aria-label="보기 모드">
           <button type="button" class={viewMode() === "list" ? "active" : ""} onClick={() => switchView("list")}>목록</button>
           <button type="button" class={viewMode() === "grid" ? "active" : ""} onClick={() => switchView("grid")}>스크리너</button>
-          <button type="button" class={viewMode() === "signals" ? "active" : ""} onClick={() => switchView("signals")}>📡 신호</button>
+          <button type="button" class={viewMode() === "signals" ? "active" : ""} onClick={() => switchView("signals")}>신호</button>
         </div>
         <div class="search">
           <input
@@ -1084,7 +1264,8 @@ export default function Dashboard() {
         <span class="status" classList={{ error: statusError() }}>{status()}</span>
       </div>
 
-      {/* 타일 */}
+      {/* 타일 — 목록·스크리너용 숫자라 신호 탭에서는 숨긴다 (#174) */}
+      <Show when={viewMode() !== "signals"}>
       <div class="tiles">
         <div class="tile">
           <div class="label">스캔한 티커</div>
@@ -1122,17 +1303,19 @@ export default function Dashboard() {
         </div>
       </div>
 
+      </Show>
+
       {/* 랭킹 테이블 */}
       <div class="board">
         <div class="board-head">
           <h2>{boardTitle()}</h2>
           <span class="hint">{viewMode() === "list" ? "열 제목 클릭 → 정렬 · 행 클릭 → 실시간 차트와 분석"
             : viewMode() === "grid" ? "카드 클릭 → 실시간 차트와 분석"
-            : "평소 대비 레딧 언급 급증 × 가격 단계 · 행 클릭 → 실시간 차트와 분석"}</span>
+            : "점·종목 클릭 → 72시간 언급과 가격(참고)"}</span>
         </div>
         <Show when={viewMode() === "list"}>
         <div class="scroller">
-          <table>
+          <table class="list-table">
             <thead><tr>
               <For each={COLS}>{(c) => (
                 <th class={c.left ? "left" : ""}
@@ -1154,9 +1337,9 @@ export default function Dashboard() {
                     ? (d.mentions - d.mentions_24h_ago >= 0 ? "+" : "") + (d.mentions - d.mentions_24h_ago)
                     : "신규";
                   const mm = maxMentions();
-                  const chgHtml = d.chg != null
+                  const chgHtml = (d.chg != null
                     ? `<span class="pill ${d.chg > 0 ? "up" : d.chg < 0 ? "down" : "flat"}">${(d.chg > 0 ? "+" : "") + d.chg.toFixed(1)}%</span>`
-                    : "-";
+                    : "-") + extChgHtml(d);
                   return (
                     <tr data-ticker={d.ticker} tabindex="0"
                       onClick={() => openDetail(d.ticker)}
@@ -1180,7 +1363,7 @@ export default function Dashboard() {
                         </div>
                       </td>
                       <td class="dim">{d.upvotes}</td>
-                      <td><span class={`pill ${mv.cls}`}>{mv.txt}</span></td>
+                      <td><span class={`pill ${mv.cls === "new" ? "new" : "mv"}`}>{mv.txt}</span></td>
                       <td class="dim">{fmtVol(d.vol)}</td>
                     </tr>
                   );
@@ -1220,33 +1403,22 @@ export default function Dashboard() {
           <Show when={marketVal() === "stocks"} fallback={
             <div class="scroller"><table><tbody><tr><td class="empty">신호는 주식만 지원합니다</td></tr></tbody></table></div>
           }>
-          <div class="scroller">
-            <p class="sig-note">레딧 언급이 평소보다 급증한 종목입니다. 과거 데이터상 가격 예측력은 확인되지 않았습니다.</p>
-            <div class="sig-seg" role="group" aria-label="단계 필터">
-              <For each={["all", "early", "active", "down"] as Segment[]}>{(seg) => (
-                <button type="button" class={segment() === seg ? "active" : ""} onClick={() => setSegment(seg)}
-                  title={seg === "all" ? "" : STAGE_HINT[seg as Stage]}>
-                  {seg === "all" ? "전체" : STAGE_LABEL[seg as Stage]} <span class="cnt">{segCount(seg)}</span>
-                </button>
-              )}</For>
-              <span class="sig-sep" aria-hidden="true" />
-              <button type="button" class={segment() === "unrelated" ? "active" : ""} onClick={() => setSegment("unrelated")}
-                title="가격은 급등했지만 레딧 언급은 늘지 않은 종목">
-                ⚪ 레딧 밖 급등 <span class="cnt">{segCount("unrelated")}</span>
-              </button>
-              <span class="hint sig-at">
-                {sigAt() ? `${sigAt()} 기준` : sigLoading() ? "불러오는 중…" : ""}
-                {sigBaseline() && sigBaseline()!.mode !== "7d" ? " · 기준선 일부 임시(전일)" : ""}
-                {sigBaseline() && sigBaseline()!.mode !== "24h" && (sigBaseline()!.days ?? 0) > 0 && sigBaseline()!.days! < 6
-                  ? ` · 평소 기준 ${sigBaseline()!.days}일치 (6일까지 채우는 중)` : ""}
-                {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span></> : null}
-              </span>
-            </div>
+          <div class="sig-wrap">
+            <p class="sig-note">레딧 언급이 평소보다 급증한 종목입니다. 과거 데이터상 가격 예측력은 확인되지 않았습니다.
+              {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{SESSION_LABEL[sigSession()!]}</span></> : null}</p>
+            <SignalMap signals={sigRows} onOpen={openFromMap}
+              sigNote={() => (sigErr() ? "신호 조회 실패" : sigLoading() && !sigRows().length ? "신호 불러오는 중" : "")} />
 
-            <Show when={segment() !== "unrelated"} fallback={
-              <table>
+            <div class="sig-unrel">
+              <button type="button" class="sig-unrel-btn" aria-expanded={unrelOpen()} onClick={() => setUnrelOpen(!unrelOpen())}
+                title="가격은 급등했지만 레딧 언급은 늘지 않은 종목">
+                {unrelOpen() ? "▾" : "▸"} 레딧 밖 급등 <span class="cnt">{sigUnrelated().length}</span>
+              </button>
+              <Show when={unrelOpen()}>
+              <div class="scroller">
+              <table class="sig-table">
                 <thead><tr>
-                  <th class="left">종목</th><th>당일</th><th>5일</th><th>언급</th><th>출처</th><th>숏 비중</th><th>현재가</th>
+                  <th class="left">종목</th><th>현재가</th><th>당일</th><th>5일</th><th>언급</th><th>출처</th><th>숏 비중</th>
                 </tr></thead>
                 <tbody>
                   <Show when={sigUnrelated().length} fallback={
@@ -1256,43 +1428,20 @@ export default function Dashboard() {
                       <tr tabindex="0" onClick={() => openDetail(u.ticker, u.name ?? undefined)}
                         onKeyDown={(e) => { if (e.key === "Enter") openDetail(u.ticker, u.name ?? undefined); }}>
                         <td class="left"><span class="tk">{u.ticker}</span><br /><span class="name">{u.name || ""}</span></td>
+                        <td><PriceCell price={u.price} session={u.price_session} /></td>
                         <td><span class={pctClass(u.p1)} title={p1Title(u.market_state, u.p1_overnight)}>{fmtPct(u.p1)}</span><OvernightTag on={u.p1_overnight} /></td>
                         <td><span class={pctClass(u.p5)}>{fmtPct(u.p5)}</span></td>
                         <td class="dim">{u.mentions}</td>
                         <td class="dim">{u.source === "screener" ? "스크리너" : "감시"}</td>
                         <td>{u.short_vol_pct != null ? <span class="dim">{u.short_vol_pct.toFixed(0)}%</span> : <span class="dim">-</span>}</td>
-                        <td>{u.price != null ? fmtPrice(u.price) : "-"}</td>
                       </tr>
                     )}</For>
                   </Show>
                 </tbody>
               </table>
-            }>
-              <table>
-                <thead><tr>
-                  <th>단계</th><th class="left">종목</th>
-                  <th title={`현재 24시간 언급 · 평소(${baselineLabel()}, 임시면 전일) · 배수`}>언급</th>
-                  <th>순위변동</th><th>당일</th><th>5일</th><th class="left">첫 포착</th>
-                  <th class="left">뉴스</th><th>숏 비중</th>
-                </tr></thead>
-                <tbody>
-                  <Show when={sigMain().length || sigWatch().length} fallback={
-                    <tr><td class="empty" colspan="9">{sigErr() || (sigLoading() ? "불러오는 중…" : "평소 대비 급증한 종목이 없습니다")}</td></tr>
-                  }>
-                    <For each={sigMain()}>{(r) => <SignalTr r={r} />}</For>
-                    <Show when={sigWatch().length}>
-                      <tr class="sig-group" tabindex="0" onClick={() => setWatchOpen(!watchOpen())}
-                        onKeyDown={(e) => { if (e.key === "Enter") setWatchOpen(!watchOpen()); }}>
-                        <td colspan="9" class="left">{watchOpen() ? "▾" : "▸"} 언급 적음 (관찰) {sigWatch().length}개</td>
-                      </tr>
-                      <Show when={watchOpen()}>
-                        <For each={sigWatch()}>{(r) => <SignalTr r={r} />}</For>
-                      </Show>
-                    </Show>
-                  </Show>
-                </tbody>
-              </table>
-            </Show>
+              </div>
+              </Show>
+            </div>
           </div>
           </Show>
         </Show>
@@ -1321,6 +1470,7 @@ export default function Dashboard() {
               <div class="dlg-price">
                 <span class="now">{dlgPrice()}</span>
                 <span innerHTML={dlgChgHtml()}></span>
+                <Show when={dlgExtPrice()}><span class="ext" title="장외 체결가 — 차트의 현재가는 정규장 가격">{dlgExtPrice()}</span></Show>
               </div>
               <div class="meta">{dlgRedditInfo()}</div>
             </div>
@@ -1328,11 +1478,24 @@ export default function Dashboard() {
           </div>
           <div class="range-tabs">
             <For each={RANGES}>{([v, l]) => (
-              <button class={dlgRange() === v ? "active" : ""} onClick={() => { setDlgRange(v); loadDetail(); }}>{l}</button>
+              <button class={dlgRange() === v ? "active" : ""} onClick={() => { autoRangeTicker = null; setDlgRange(v); loadDetail(); }}>{l}</button>
             )}</For>
             <button class={"div-toggle" + (showDiv() ? " active" : "")} onClick={() => { setShowDiv((v) => !v); if (lastChartData) drawChart(lastChartData); }}>다이버전스</button>
+            <button class={"div-toggle" + (showMention() ? " active" : "")} aria-pressed={showMention()} onClick={() => { setShowMention((v) => !v); drawMentions(); }}>레딧 언급</button>
           </div>
-          <div id="chart-wrap" classList={{ dim: chartDim() }} ref={chartWrapRef}>
+          <Show when={showMention()}>
+            <div class="men-legend">
+              <Show when={menDrawn()}>
+                <span class="men-key"><i class="sw m"></i>레딧 언급(24시간, 위 띠)</span>
+                <span class="men-key"><i class="sw b"></i>평소</span>
+                <span class="men-key"><i class="sw k"></i>×3 기준</span>
+              </Show>
+              <Show when={mentionNote()}><span class="men-note">{mentionNote()}
+                <Show when={menSwitch()}>{" "}<button type="button" class="men-switch" onClick={() => { autoRangeTicker = null; setDlgRange("min"); loadDetail(); }}>5분봉으로 보기</button></Show>
+              </span></Show>
+            </div>
+          </Show>
+          <div id="chart-wrap" classList={{ dim: chartDim(), "men-on": menDrawn() }} ref={chartWrapRef}>
             <div class="chart-canvas" ref={chartContainerRef}></div>
             <div class="chart-msg" hidden={!chartMsg()}>{chartMsg()}</div>
             <div class="tip" id="chart-tip" hidden></div>
@@ -1403,6 +1566,43 @@ export default function Dashboard() {
                   <div class="value">{shortD()!.daily ? `${shortD()!.daily!.short_vol_pct.toFixed(1)}%` : "-"}</div>
                 </div>
               </div>
+            </Show>
+          </Show>
+          </Show>
+          <Show when={isUSStockTicker(dlgTicker())}>
+          <h3 class="dlg-sub">내부자 매매 <span class="dlg-note">SEC Form 4 · 최근 6개월</span></h3>
+          <Show when={insiderLoading()}><p class="dlg-status">내부자 매매 데이터 불러오는 중…</p></Show>
+          <Show when={!insiderLoading() && insiderD()}>
+            <Show when={insiderD()!.activity || insiderD()!.transactions.length}
+              fallback={<p class="dlg-status">{insiderD()!.error ? "내부자 매매 데이터 불러오기 실패" : "최근 내부자 거래 공시가 없습니다"}</p>}>
+              <div class="ind-grid">
+                <div class="ind">
+                  <div class="label">순증감 주식수 (6개월)</div>
+                  <div class="value">{insiderD()!.activity?.net_shares != null
+                    ? `${insiderD()!.activity!.net_shares! > 0 ? "+" : ""}${insiderD()!.activity!.net_shares!.toLocaleString("en-US")}주` : "-"}</div>
+                </div>
+                <div class="ind">
+                  <div class="label">내부자 보유 대비</div>
+                  <div class="value">{insiderD()!.activity?.net_pct_shares != null
+                    ? `${insiderD()!.activity!.net_pct_shares! > 0 ? "+" : ""}${insiderD()!.activity!.net_pct_shares!.toFixed(2)}%` : "-"}</div>
+                </div>
+                <div class="ind">
+                  <div class="label">취득 / 처분 건수</div>
+                  <div class="value">{insiderD()!.activity?.buy_count != null || insiderD()!.activity?.sell_count != null
+                    ? `${insiderD()!.activity?.buy_count ?? "-"} / ${insiderD()!.activity?.sell_count ?? "-"}` : "-"}</div>
+                </div>
+              </div>
+              <ul class="post-list">
+                <Show when={insiderD()!.transactions.length} fallback={<li class="post-empty">최근 거래 내역이 없습니다</li>}>
+                  <For each={insiderD()!.transactions}>{(t) => (
+                    <li>
+                      <span class="st-body">{t.filer_name || "(이름 비공개)"}{t.relation ? ` · ${t.relation}` : ""}</span>
+                      <span class="post-meta">{[INSIDER_KIND[t.kind] ?? "기타", t.shares != null ? `${t.shares.toLocaleString("en-US")}주` : null, t.value ? fmtM(t.value) : null, ymdUTC(t.date)].filter(Boolean).join(" · ")}</span>
+                    </li>
+                  )}</For>
+                </Show>
+              </ul>
+              <p class="dlg-note" style={{ margin: "6px 0 0" }}>취득에는 시장 매수 외에 옵션 행사·주식 보상이 포함됩니다. SEC Form 4 공시를 Yahoo Finance 가 집계한 참고 정보이며, 투자 권유나 주가 예측이 아닙니다.</p>
             </Show>
           </Show>
           </Show>

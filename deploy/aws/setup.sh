@@ -24,6 +24,14 @@ install -d -m 755 /opt/raddit
 install -m 755 "$HERE/deploy.sh" /opt/raddit/deploy.sh
 install -d -m 750 /etc/raddit
 install -m 644 "$HERE/raddit-web@.service" "$HERE/raddit-reddit@.service" /etc/systemd/system/
+# 개발 사이트 basic_auth 해시 — 저장소에 두지 않는다. 없으면 Caddyfile 의 import 가 실패하므로 먼저 만든다:
+#   H=$(caddy hash-password)   # 평문은 프롬프트로만 입력(명령줄·로그에 남기지 않음)
+#   printf 'basic_auth {\n\traddit %s\n}\n' "$H" > /etc/caddy/raddit-dev-auth.caddy
+#   chown root:caddy /etc/caddy/raddit-dev-auth.caddy && chmod 640 /etc/caddy/raddit-dev-auth.caddy
+if [ ! -f /etc/caddy/raddit-dev-auth.caddy ]; then
+  echo "/etc/caddy/raddit-dev-auth.caddy 가 없습니다 — 위 주석대로 만든 뒤 다시 실행하세요" >&2
+  exit 1
+fi
 install -m 644 "$HERE/Caddyfile" /etc/caddy/Caddyfile
 systemctl daemon-reload
 

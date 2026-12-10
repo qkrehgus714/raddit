@@ -10,6 +10,7 @@
  * 판정은 전부 순수 함수다(입출력만으로 테스트). 아래쪽의 폴러·저장만 부수효과가 있다.
  */
 
+import { decodeEntities, type PriceSession } from "./format";
 import type { DatabaseSync } from "node:sqlite";
 import { getDb, openReadOnly } from "./db";
 import * as up from "./upstream";
@@ -17,6 +18,7 @@ import type { MentionItem, SpikeQuote } from "./upstream";
 import { checkNews, etDay, isMarketWindow, marketSession, SPIKE } from "./spike";
 import type { MarketSession } from "./spike";
 import { getDaily, peekFinraShortMap } from "./services";
+import { kstTime } from "./tz";
 
 // ── 튜닝 상수 — 임계값 조정은 여기서만 (설계 §4·§5, 결정 D1~D10) ──
 
@@ -41,6 +43,8 @@ export const SIGNAL = {
   ACCEL_FRAC: 1 / 6,
   POLL_MS: 90_000,
   IDLE_POLL_MS: 600_000,        // 장외 시간(ET 20:00~4:00·주말)은 10분 간격
+  /** 장외 시간에 지도 실시간 점만 새로 고치는 간격 — 언급만 받고 시세·판정 상태는 건드리지 않는다 */
+  LIVE_IDLE_MS: 120_000,
   RING_KEEP_SEC: 2 * 3600,      // 가속 계산용 언급 링버퍼 (최근 2시간)
   EVENT_KEEP_SEC: 48 * 3600,    // 응답에 싣는 이벤트 이력
   NEWS_FRESH_SEC: 12 * 3600,
@@ -201,6 +205,21 @@ export function hasOvernightPrice(q: Pick<SpikeQuote, "ext_price" | "market_stat
   return q.market_state === "OVERNIGHT" && q.ext_price != null;
 }
 
+/**
+ * 표시 가격과 그 세션. 장외 체결가가 있으면 그것을 보이되 어떤 세션 가격인지 함께 낸다 —
+ * 신호 행($89.10 야간)과 상세 차트($96.12 정규장)가 말없이 달라 보이던 문제 (#174).
+ */
+export function priceOf(q: Pick<SpikeQuote, "price" | "ext_price" | "market_state">): {
+  price: number | null; price_session: PriceSession | null; regular_price: number | null;
+} {
+  const regular = q.price ?? null;
+  if (q.ext_price != null && q.market_state && q.market_state !== "REGULAR") {
+    const session: PriceSession = q.market_state === "PRE" ? "pre" : q.market_state === "OVERNIGHT" ? "overnight" : "post";
+    return { price: q.ext_price, price_session: session, regular_price: regular };
+  }
+  return { price: regular, price_session: regular == null ? null : "regular", regular_price: regular };
+}
+
 /** 5거래일 변화율 — 오늘(ET) 봉은 빼고, 마지막 완료 종가 / 그 5거래일 전 종가 − 1. */
 export function p5FromDaily(points: Array<{ t: number; c: number | null }>, todayEt: string): number | null {
   const closes = points.filter(p => p.c != null && etDay(p.t) !== todayEt).map(p => p.c as number);
@@ -247,7 +266,11 @@ export interface SignalItem {
   accel_1h: number | null;
   rank: number;
   rank_24h_ago: number | null;
+  /** 표시 가격 — 장외면 장외가. 어떤 가격인지는 price_session 이 밝힌다 */
   price: number | null;
+  price_session: PriceSession | null;
+  /** 직전 정규장 가격 (상세 차트의 현재가와 같은 값) */
+  regular_price: number | null;
   p1: number | null;
   p5: number | null;
   market_state: string | null;
@@ -266,6 +289,8 @@ export interface UnrelatedItem {
   ticker: string;
   name: string | null;
   price: number | null;
+  price_session: PriceSession | null;
+  regular_price: number | null;
   p1: number | null;
   p5: number | null;
   mentions: number;
@@ -343,7 +368,7 @@ export function pickUnrelated(
     const prev = best.get(r.ticker);
     if (prev && prev.source === "screener") continue;
     best.set(r.ticker, {
-      ticker: r.ticker, name: r.quote.name, price: r.quote.ext_price ?? r.quote.price,
+      ticker: r.ticker, name: r.quote.name, ...priceOf(r.quote),
       p1: p1 == null ? null : round2(p1), p5: r.p5 == null ? null : round2(r.p5),
       mentions: M, market_state: r.quote.market_state, p1_overnight: hasOvernightPrice(r.quote), source: r.source,
     });
@@ -468,6 +493,57 @@ const ring: Array<{ t: number; m: Map<string, number> }> = [];
 let baselineCache: { at: number; table: BaselineTable | null } | null = null;
 let latest: SignalsPayload | null = null;
 let latestAt = 0;
+
+/**
+ * 언급 지도 실시간 점 — 폴러가 계산할 때 같이 남기는 [언급, 평소, 레딧 순위, 등급].
+ * 조회는 이 값만 읽는다(요청이 외부 호출을 일으키지 않게). 언급 3 이상·신호 종목만, 상한 LIVE_MAX.
+ */
+export interface MentionLive {
+  /** 마지막 계산 시각(초) */
+  ts: number;
+  /** 언급 값이 실제로 바뀐 마지막 계산 시각(초) — ApeWisdom 갱신 주기를 화면에 보이려고 */
+  changed_at: number;
+  m: Record<string, [number, number, number | null, string]>;
+}
+const LIVE_MAX = 400;
+let liveRows = new Map<string, [number, number, number | null, string]>();
+let liveTs = 0, liveChangedAt = 0, liveSig = "";
+const LV_CHAR: Record<Level, string> = { strong: "s", surge: "u", watch: "w" };
+
+function setLive(
+  mentions: MentionItem[], table: BaselineTable | null, levelOf: (t: string, M: number, B: number) => Level | null, nowSec: number,
+): void {
+  const rows = new Map<string, [number, number, number | null, string]>();
+  mentions.forEach((it, i) => {
+    if (rows.size >= LIVE_MAX || SIGNAL.NOISE_TICKERS.has(it.ticker)) return;
+    const b = pickBaseline(table, it.ticker, it.mentions_24h_ago).value;
+    const lv = levelOf(it.ticker, it.mentions, b);
+    if (it.mentions < 3 && !lv) return;
+    rows.set(it.ticker, [it.mentions, Math.round(b * 10) / 10, i + 1, lv ? LV_CHAR[lv] : "-"]);
+  });
+  const sig = [...rows].map(([t, r]) => `${t}:${r[0]}`).join(",");
+  if (sig !== liveSig) { liveSig = sig; liveChangedAt = nowSec; }
+  liveRows = rows; liveTs = nowSec;
+}
+
+/**
+ * 장외 시간용 — 언급만 다시 받아 실시간 점을 갱신한다. 시세 조회·판정 상태(states)·신호 결과(latest)는
+ * 건드리지 않는다. 등급은 직전 판정 상태를 이전 등급으로 삼아 같은 규칙(judgeSurge·holdLevel)으로 본다.
+ */
+export async function refreshLive(deps: SignalDeps = depsOverride ?? REAL, nowMs: number = Date.now()): Promise<void> {
+  const mentions = dedupe(await deps.fetchMentions());
+  const table = deps.baseline(nowMs);
+  setLive(mentions, table, (t, M, B) => holdLevel(states.get(t)?.level ?? null,
+    judgeSurge(M, B, { wordTicker: SIGNAL.WORD_TICKERS.has(t) }), M, B), Math.floor(nowMs / 1000));
+}
+
+/** 요청한 종목 + 지금 신호·관찰인 종목. 계산 전이면 빈 결과. */
+export function getMentionLive(tickers: Iterable<string>): MentionLive {
+  const m: MentionLive["m"] = {};
+  for (const t of tickers) { const r = liveRows.get(t); if (r) m[t] = r; }
+  for (const [t, r] of liveRows) if (r[3] !== "-") m[t] = r;
+  return { ts: liveTs, changed_at: liveChangedAt, m };
+}
 /** 응답이 이보다 오래 묵었으면 요청 때 다시 계산한다 (폴러가 꺼졌거나 밀렸을 때). */
 const MAX_AGE_MS = 120_000;
 /** 레딧 밖 급등 후보 공급원. 테스트는 null 이나 가짜로 갈아끼운다. */
@@ -494,6 +570,7 @@ export function _resetSignalState(): void {
   latest = null;
   latestAt = 0;
   poolCache = null;
+  liveRows = new Map(); liveTs = 0; liveChangedAt = 0; liveSig = "";
 }
 
 let depsOverride: SignalDeps | null = null;
@@ -516,7 +593,7 @@ function ringM1h(ticker: string, nowSec: number): number | null {
 }
 
 /** 기준선 원천 — RADDIT_HISTORY_DB_PATH(읽기 전용, D11: dev 가 prod 이력을 읽을 때) 또는 자기 DB. */
-function historyDb(): DatabaseSync | null {
+export function historyDb(): DatabaseSync | null {
   const path = process.env.RADDIT_HISTORY_DB_PATH?.trim();
   return path ? openReadOnly(path) : getDb();
 }
@@ -554,7 +631,7 @@ const REAL: SignalDeps = {
 };
 
 function kstNow(nowMs: number): string {
-  return new Date(nowMs).toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul", hour12: false });
+  return kstTime(new Date(nowMs));
 }
 
 /** 같은 ApeWisdom 티커가 페이지 간 중복으로 올 수 있다 — 먼저 나온(언급 많은) 쪽을 남긴다. */
@@ -592,6 +669,10 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   const candTickers = new Set(cands.map(c => c.it.ticker));
   for (const t of [...states.keys()]) if (!candTickers.has(t)) states.delete(t);
 
+  // 지도 실시간 점 (#174 후속) — 판정과 같은 평소·등급을 그대로 남긴다
+  const lvOf = new Map(cands.map(c => [c.it.ticker, c.level]));
+  setLive(mentions, table, t => lvOf.get(t) ?? null, nowSec);
+
   // 2) 후보만 시세 (v7 배치) + 5일 변화 (일봉 10분 캐시)
   const quotes = cands.length ? await deps.fetchQuotes([...candTickers]) : new Map<string, SpikeQuote>();
   const todayEt = etDay(nowSec);
@@ -626,7 +707,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
       ratio: round2(ratio), delta: round2(c.it.mentions - c.base.value),
       accel_1h: accel == null ? null : round2(accel),
       rank: c.rank, rank_24h_ago: c.it.rank_24h_ago || null,
-      price: q ? (q.ext_price ?? q.price) : null,
+      ...(q ? priceOf(q) : { price: null, price_session: null, regular_price: null }),
       p1: p1 == null ? null : round2(p1), p5: p5 == null ? null : round2(p5),
       market_state: q?.market_state ?? null,
       p1_overnight: q ? hasOvernightPrice(q) : false,
@@ -742,12 +823,6 @@ export function compareItems(a: SignalItem, b: SignalItem): number {
 
 function round2(v: number): number { return Math.round(v * 100) / 100; }
 
-/** ApeWisdom 의 name 은 HTML 엔티티가 이스케이프된 채로 온다 (S&amp;P). */
-function decodeEntities(s: string | undefined): string | undefined {
-  return s?.replace(/&amp;/g, "&").replace(/&#0?39;/g, "'").replace(/&quot;/g, '"')
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">");
-}
-
 /** /api/signals 응답 — 최신 계산 결과 + FINRA 숏 비중. 아직 계산 전이면 한 번 돌린다. */
 export async function getSignals(): Promise<SignalsPayload> {
   if (!latest || Date.now() - latestAt > MAX_AGE_MS) {
@@ -800,4 +875,16 @@ export function ensureSignalWatch(): void {
     setTimeout(tick, delay).unref?.();
   };
   setTimeout(tick, 15_000).unref?.(); // 급등(5초)·이력(10초) 폴러와 겹치지 않게
+
+  // 장외 시간엔 전체 계산이 10분 간격이라, 지도 실시간 점만 2분마다 언급으로 새로 고친다.
+  // 30초마다 나이만 보고, 마지막 계산(전체든 언급만이든)이 2분을 넘었을 때만 받는다.
+  const liveTick = async () => {
+    if (!isMarketWindow() && Date.now() / 1000 - liveTs >= SIGNAL.LIVE_IDLE_MS / 1000) {
+      try { await refreshLive(); } catch (e) {
+        console.warn("[signals] 실시간 점 갱신 실패:", e instanceof Error ? e.message : e);
+      }
+    }
+    setTimeout(liveTick, 30_000).unref?.();
+  };
+  setTimeout(liveTick, 45_000).unref?.();
 }

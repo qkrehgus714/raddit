@@ -136,7 +136,7 @@ chore: 의존성 업데이트
 - **PR 체크 `PR checks`**(`.github/workflows/pr-checks.yml`): 웹 `vitest`·`astro check`·`build`, 수집기 `pytest`. 실패하면 머지하지 않는다.
 - **머지 가능 판단 기준**: `PR checks` 통과 + `CodeRabbit` 통과(SUCCESS) + GitHub 상태 `MERGEABLE` 이면 머지 진행한다. `Vercel` 체크는 판단 대상에서 제외.
 - 실제 배포 흐름: `dev` 푸시 → 개발환경, `dev → main` PR 병합 → 프로덕션(AWS Lightsail, 릴리스 태그 vX.Y.0 자동 생성).
-  - 운영: https://raddit.43-200-205-8.sslip.io · 개발: https://raddit-dev.43-200-205-8.sslip.io
+  - 운영: https://raddit.43-200-205-8.sslip.io · 개발: https://raddit-dev.43-200-205-8.sslip.io (비밀번호 필요, 사용자 `raddit` — 비밀번호는 오너에게)
   - 서버 구성·최초 설치는 `deploy/aws/` 참고 (비밀값은 서버 `/etc/raddit/<env>.env` 에만 둔다)
 
 수고하셨습니다.

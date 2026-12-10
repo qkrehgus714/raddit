@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "./fixtures/signals-2026-12-03.json";
 import {
   SIGNAL, accel1h, classifyStage, computeBaseline, holdLevel, isPriceSpike, judgeSurge,
-  p1FromQuote, p5FromDaily, pickBaseline, pickUnrelated, refreshScreenerForSession, tickerFlags,
+  p1FromQuote, p5FromDaily, pickBaseline, pickUnrelated, priceOf, refreshScreenerForSession, tickerFlags,
 } from "./signals";
 
 const H = 3600;
@@ -332,5 +332,20 @@ describe("refreshScreenerForSession — 야간엔 스크리너 종목 시세를 
     await refreshScreenerForSession(pool, "regular", async () => { called = true; return new Map(); });
     expect(called).toBe(false);
     expect(pool.size).toBe(1);
+  });
+});
+
+describe("priceOf — 표시 가격과 그 세션 (#174)", () => {
+  it("야간 체결가가 있으면 야간가를 보이고 정규장 가격을 따로 낸다", () => {
+    expect(priceOf({ price: 96.12, ext_price: 89.1, market_state: "OVERNIGHT" }))
+      .toEqual({ price: 89.1, price_session: "overnight", regular_price: 96.12 });
+  });
+  it("프리·애프터도 세션을 밝힌다", () => {
+    expect(priceOf({ price: 10, ext_price: 11, market_state: "PRE" }).price_session).toBe("pre");
+    expect(priceOf({ price: 10, ext_price: 11, market_state: "POSTPOST" }).price_session).toBe("post");
+  });
+  it("정규장이거나 장외 체결이 없으면 정규장 가격", () => {
+    expect(priceOf({ price: 10, ext_price: 11, market_state: "REGULAR" })).toEqual({ price: 10, price_session: "regular", regular_price: 10 });
+    expect(priceOf({ price: 10, ext_price: null, market_state: "OVERNIGHT" })).toEqual({ price: 10, price_session: "regular", regular_price: 10 });
   });
 });
