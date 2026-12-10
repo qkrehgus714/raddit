@@ -26,7 +26,8 @@ import {
   domainOf, endAnchored, labelCap, levelAt, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths,
   type Box, type ListItem,
 } from "../lib/mentionMap";
-import { fmtPrice, SESSION_TAG, STAGE_DESC, STAGE_NAME, type PriceSession, type Stage } from "../lib/format";
+import { fmtPrice, sessionTag, stageDesc, stageName, type PriceSession, type Stage } from "../lib/format";
+import { makeT, translate, type Lang } from "../lib/i18n";
 
 /** 신호 API 행에서 지도가 쓰는 부분 — 이름·단계·가격(참고) */
 export interface MapSigInfo {
@@ -40,12 +41,14 @@ export interface MapPick {
   now: boolean;
 }
 
-const LV_KO = { strong: "강", surge: "급증", watch: "관찰" } as const;
+type Level = "strong" | "surge" | "watch";
 
-export function kstLabel(ts: number): { day: string; hm: string } {
+export function kstLabel(ts: number, lang: Lang = "ko"): { day: string; hm: string } {
   const d = new Date((ts + 9 * 3600) * 1000);
+  const wd = translate(lang, "map.weekdays");
+  const days = wd.includes(",") ? wd.split(",") : [...wd];
   return {
-    day: `${d.getUTCMonth() + 1}/${d.getUTCDate()} (${"일월화수목금토"[d.getUTCDay()]})`,
+    day: `${d.getUTCMonth() + 1}/${d.getUTCDate()} (${days[d.getUTCDay()]})`,
     hm: String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0"),
   };
 }
@@ -60,11 +63,15 @@ const LIVE_MS = 60_000;
 const hms = (ts: number) => new Date((ts + 9 * 3600) * 1000).toISOString().slice(11, 19);
 
 export default function SignalMap(props: {
+  lang: Lang;
   signals: () => MapSigInfo[];
   /** 신호 조회 상태 문구 — 불러오는 중·실패면 "신호 목록 밖"이라 단정하지 않는다. 정상이면 "" */
   sigNote?: () => string;
   onOpen: (pick: MapPick, info: MapSigInfo | null) => void;
 }) {
+  const lang = props.lang;
+  const t = makeT(lang);
+  const lv = (l: Level) => t(`level.${l}`);
   /** 시간별 이력(/api/mention-history) */
   const [base, setBase] = createSignal<MentionHistory | null>(null);
   /** 실시간 스냅샷(/api/mention-live) — 평소엔 1개, 이동 애니메이션 동안 직전 것까지 2개 */
@@ -137,7 +144,7 @@ export default function SignalMap(props: {
       })
       .catch(() => {
         if (!alive) return;
-        if (!hist()) setErr("언급 이력을 불러오지 못했습니다");
+        if (!hist()) setErr(t("map.historyFailed"));
         schedule(retry < 2 ? 10 * 60_000 : nextFetchDelay(Date.now()), retry < 2 ? retry + 1 : 0);
       });
   };
@@ -266,7 +273,7 @@ export default function SignalMap(props: {
     const z = curve(3);
     const zone = z.length
       ? `${s.X0},${s.Y1} ${s.X0},${z[0][1]} ${z.map(p => p.join(",")).join(" ")} ${z[z.length - 1][0]},${s.Y1}` : "";
-    const lines = ([[1, "×1 평소와 같음", 0.92], [3, "×3 신호 기준", narrow ? 0.3 : 0.85], [10, narrow ? "" : "×10", 0.45]] as const)
+    const lines = ([[1, t("map.line1"), 0.92], [3, t("map.line3"), narrow ? 0.3 : 0.85], [10, narrow ? "" : "×10", 0.45]] as const)
       .map(([k, t, f]) => {
         const p = curve(k); if (!p.length) return null;
         const e = p[Math.min(p.length - 1, Math.floor(p.length * f))];
@@ -502,7 +509,7 @@ export default function SignalMap(props: {
   });
   const sparkFor = (tk: string) => (spark()?.tk === tk ? spark()!.c : null);
 
-  const at = () => (n() ? kstLabel(hist()!.frames[pos()]) : null);
+  const at = () => (n() ? kstLabel(hist()!.frames[pos()], lang) : null);
   /** 지금 보는 프레임이 실시간(이력 뒤에 붙은 것)인가 */
   const isLiveFrame = () => !!base() && pos() >= base()!.frames.length;
   const tempBase = () => n() > 0 && hist()!.baseline[pos()]?.[0] === "24h";
@@ -510,44 +517,46 @@ export default function SignalMap(props: {
   return (
     <div class="smap">
       <div class="smap-head">
-        <h2>레딧 언급 지도</h2>
+        <h2>{t("map.title")}</h2>
         <span class="smap-at">
-          <Show when={liveInfo()?.checked} fallback={"지도 이력 1시간 단위"}>
-            실시간 {hms(liveInfo()!.checked)} 확인 · 값 변경 {hms(liveInfo()!.changed).slice(0, 5)} ·
-            {" "}레딧 언급(ApeWisdom 24시간 누계)을 서버가 {liveInfo()!.poll >= 120 ? `${Math.round(liveInfo()!.poll / 60)}분` : `${liveInfo()!.poll}초`}마다 확인 · 지도 이력 1시간 단위
+          <Show when={liveInfo()?.checked} fallback={t("map.hourly")}>
+            {t("map.live", {
+              checked: hms(liveInfo()!.checked), changed: hms(liveInfo()!.changed).slice(0, 5),
+              every: liveInfo()!.poll >= 120 ? t("map.everyMin", { n: Math.round(liveInfo()!.poll / 60) }) : t("map.everySec", { n: liveInfo()!.poll }),
+            })}
           </Show>
         </span>
       </div>
       <Show when={n() > 1}>
         <div class="smap-player">
           <button type="button" class="pp" onClick={togglePlay} disabled={ps().reduced}
-            aria-label={ps().playing ? "일시정지" : "72시간 재생"} title={ps().reduced ? "움직임 줄이기 설정이라 자동 재생을 끕니다" : ""}>
+            aria-label={ps().playing ? t("map.pause") : t("map.play")} title={ps().reduced ? t("map.reduced") : ""}>
             <Show when={ps().playing} fallback={<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1 L12 7 L3 13 Z" fill="currentColor" /></svg>}>
               <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1" width="3.5" height="12" fill="currentColor" /><rect x="8.5" y="1" width="3.5" height="12" fill="currentColor" /></svg>
             </Show>
           </button>
-          <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} KST{isLiveFrame() ? " · 실시간" : ""}</small></div>
-          <select class="spd" aria-label="재생 속도" disabled={ps().reduced} value={String(ps().speed)}
+          <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} KST{isLiveFrame() ? t("map.liveTag") : ""}</small></div>
+          <select class="spd" aria-label={t("map.speed")} disabled={ps().reduced} value={String(ps().speed)}
             onChange={(e) => setPs({ ...ps(), speed: Number(e.currentTarget.value) as Speed })}>
             <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
           </select>
           <input type="range" class="sl" min="0" max={last()} step={ps().reduced ? 1 : 0.01} value={ps().pos}
-            aria-label="지도 시각" aria-valuetext={at() ? `${at()!.day} ${at()!.hm}` : ""}
+            aria-label={t("map.time")} aria-valuetext={at() ? `${at()!.day} ${at()!.hm}` : ""}
             onInput={(e) => seek(Number(e.currentTarget.value))} />
-          <button type="button" class="live" classList={{ on: ps().follow }} onClick={toLatest} disabled={ps().follow}>최신</button>
+          <button type="button" class="live" classList={{ on: ps().follow }} onClick={toLatest} disabled={ps().follow}>{t("map.latest")}</button>
         </div>
       </Show>
-      <p class="smap-sub">가로 = 평소 언급, 세로 = 지금 언급(24시간, 둘 다 로그). 색칠한 영역은 평소의 3배를 넘은 곳 — 등급(관찰·급증·강)은 배수에 최소 언급 수와 증가량 조건까지 맞아야 붙습니다.
-        {tempBase() ? " 평소 기준을 낼 시간 스냅샷이 부족해 평소 = 24시간 전 값입니다." : ""}</p>
+      <p class="smap-sub">{t("map.sub")}
+        {tempBase() ? t("map.tempBase") : ""}</p>
       <div class="smap-split">
         <section class="smap-left" ref={wrap}>
           <Show when={hist() && n() > 0 && scale()} fallback={
             <div class="smap-empty" style={{ height: `${box().H}px` }}>
-              {err() || (hist() ? "이력이 아직 없습니다" : <span class="smap-skel" aria-label="불러오는 중" />)}
+              {err() || (hist() ? t("map.noHistory") : <span class="smap-skel" aria-label={t("common.loading")} />)}
             </div>
           }>
             <svg class="smap-svg" viewBox={`0 0 ${box().W} ${box().H}`} width={box().W} height={box().H}
-              role="group" aria-label="평소 대비 지금 레딧 언급 지도">
+              role="group" aria-label={t("map.aria")}>
               <g>
                 <For each={statics()!.xt}>{(v) => <>
                   <line class="grid" x1={scale()!.x(v)} x2={scale()!.x(v)} y1={scale()!.Y1} y2={scale()!.Y0} />
@@ -562,8 +571,8 @@ export default function SignalMap(props: {
                   <polyline class={`diag${l.k === 3 ? " k" : ""}`} points={l.d} />
                   <Show when={l.t}><text class={`dl${l.k === 3 ? " k" : ""}`} x={l.lx} y={l.ly} text-anchor="end">{l.t}</text></Show>
                 </>}</For>
-                <text class="axis" x={scale()!.X1} y={box().H - 4} text-anchor="end">평소 언급(회) →</text>
-                <text class="axis" x={scale()!.X0 + 4} y={scale()!.Y1 + 10}>↑ 지금 언급(회)</text>
+                <text class="axis" x={scale()!.X1} y={box().H - 4} text-anchor="end">{t("map.axisX")}</text>
+                <text class="axis" x={scale()!.X0 + 4} y={scale()!.Y1 + 10}>{t("map.axisY")}</text>
               </g>
               <g>
                 <For each={hist()!.tickers}>{(tk) => {
@@ -594,7 +603,7 @@ export default function SignalMap(props: {
                   const d = () => draw().get(tk);
                   return <Show when={d()}>
                     <g class="pt-g" onClick={() => choose(tk)} style={{ opacity: d()!.op }}
-                      tabindex="0" role="button" aria-label={`${tk} 상세`}
+                      tabindex="0" role="button" aria-label={t("map.detail", { tk })}
                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(tk); } }}>
                       <circle class="hit" cx={d()!.p[0]} cy={d()!.p[1]} r={Math.max(d()!.r, 11)} />
                       {/* 맥박: 퍼지지 않고 제자리에서 밝아졌다 어두워진다 — ×3 진입 파동(퍼지는 고리)과 구별 */}
@@ -603,7 +612,7 @@ export default function SignalMap(props: {
                           style={{ opacity: pulseOf(tk) * (q().sig ? 0.4 : 0.22) }} />
                       }</Show>
                       <circle classList={{ pt: true, q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r * (1 + 0.12 * pulseOf(tk))}>
-                        <title>{tk}{pulses().get(tk) ? ` · 최근 3시간 언급 +${pulses().get(tk)!.pct.toFixed(1)}%/시` : ""}</title>
+                        <title>{tk}{pulses().get(tk) ? t("map.pulse", { pct: pulses().get(tk)!.pct.toFixed(1) }) : ""}</title>
                       </circle>
                     </g>
                   </Show>;
@@ -623,10 +632,10 @@ export default function SignalMap(props: {
         </section>
 
         <aside class="smap-right">
-          <h3><span>{atNow() ? "지금 신호" : `${at()?.hm ?? ""} 신호`}</span><span class="cnt">{hist() ? `${list().length}종목` : ""}</span></h3>
+          <h3><span>{atNow() ? t("map.now") : t("map.at", { hm: at()?.hm ?? "" })}</span><span class="cnt">{hist() ? t("map.count", { n: list().length }) : ""}</span></h3>
           <ul class="smap-rows">
             <Show when={list().length} fallback={
-              <li class="smap-none">{hist() && n() ? "이 시각엔 강·급증 종목이 없습니다" : ""}</li>
+              <li class="smap-none">{hist() && n() ? t("map.none") : ""}</li>
             }>
               <For each={listTk()}>{(tk) => {
                 const it = () => listBy().get(tk)!, inf = () => info().get(tk);
@@ -635,8 +644,8 @@ export default function SignalMap(props: {
                   <li classList={{ flash: flash().has(tk) }}>
                     <button type="button" classList={{ sel: sel() === tk }} onClick={() => choose(tk)}>
                       <span class="t">{tk}</span>
-                      <span class="m">{Math.round(c().m)}회 · 평소 {fmtB(it().b)}<span class="lv">{LV_KO[it().level]}</span>
-                        <Show when={inf() && atNow()}><span class="st" title={STAGE_DESC[inf()!.stage]}>{STAGE_NAME[inf()!.stage]}</span></Show></span>
+                      <span class="m">{t("map.rowM", { m: Math.round(c().m), b: fmtB(it().b) })}<span class="lv">{lv(it().level)}</span>
+                        <Show when={inf() && atNow()}><span class="st" title={stageDesc(lang, inf()!.stage)}>{stageName(lang, inf()!.stage)}</span></Show></span>
                       <span class="x">×{c().ratio.toFixed(1)}</span>
                     </button>
                   </li>
@@ -646,45 +655,45 @@ export default function SignalMap(props: {
           </ul>
 
           <Show when={det()}>
-            <div class="smap-det" classList={{ open: sheet() }} role="region" aria-label={`${det()!.tk} 상세`}>
+            <div class="smap-det" classList={{ open: sheet() }} role="region" aria-label={t("map.detail", { tk: det()!.tk })}>
               <div class="hd">
                 <b>{det()!.tk}</b>
                 <span class="nm">{det()!.inf?.name ?? ""}</span>
                 <span class="x">{det()!.p.ratio != null ? `×${det()!.p.ratio!.toFixed(1)}` : "—"}</span>
-                <button type="button" class="close" aria-label="닫기" onClick={() => setSheet(false)}>&times;</button>
+                <button type="button" class="close" aria-label={t("common.close")} onClick={() => setSheet(false)}>&times;</button>
               </div>
               <div class="cap">{det()!.p.m != null
-                ? `지금 ${det()!.p.m}회 · 평소 ${fmtB(det()!.p.b!)}회${det()!.p.rank != null ? ` · 레딧 ${det()!.p.rank}위` : ""}${det()!.lv ? ` · ${LV_KO[det()!.lv!]}` : ""}`
-                : "이 시각엔 레딧 언급 목록 밖"}
-                <Show when={det()!.inf && atNow()}>{" · "}<span title={STAGE_DESC[det()!.inf!.stage]}>{STAGE_NAME[det()!.inf!.stage]}</span></Show>
+                ? t("map.detM", { m: det()!.p.m!, b: fmtB(det()!.p.b!) }) + (det()!.p.rank != null ? t("map.redditRank", { n: det()!.p.rank! }) : "") + (det()!.lv ? ` · ${lv(det()!.lv!)}` : "")
+                : t("map.offList")}
+                <Show when={det()!.inf && atNow()}>{" · "}<span title={stageDesc(lang, det()!.inf!.stage)}>{stageName(lang, det()!.inf!.stage)}</span></Show>
               </div>
-              <svg class="spark" viewBox="0 0 360 110" aria-label={`${det()!.tk} 72시간 언급`}>
+              <svg class="spark" viewBox="0 0 360 110" aria-label={t("map.spark", { tk: det()!.tk })}>
                 <path class="ln-k" d={det()!.sp.k} /><path class="ln-b" d={det()!.sp.b} /><path class="ln-m" d={det()!.sp.m} />
                 <line class="head" x1={det()!.sp.sx(ps().pos)} x2={det()!.sp.sx(ps().pos)} y1="0" y2="110" />
               </svg>
-              <div class="cap">실선 지금 언급 · 점선 평소 · 점점선 ×3 기준 — 최근 {base()?.frames.length ?? 0}시간{lives().length ? " + 실시간" : ""}</div>
+              <div class="cap">{t("map.sparkCap", { n: base()?.frames.length ?? 0 })}{lives().length ? t("map.sparkLive") : ""}</div>
               <div class="px">
-                <span class="lbl">{atNow() ? "가격(참고)" : "지금 가격(참고)"}</span>
-                <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">{det()!.inf ? "시세 없음 — 상세 차트에서 확인" : `${props.sigNote?.() || "신호 목록 밖"} — 상세 차트에서 확인`}</span>}>
+                <span class="lbl">{atNow() ? t("map.priceNow") : t("map.priceAt")}</span>
+                <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">{det()!.inf ? t("map.noQuote") : t("map.checkDetail", { why: props.sigNote?.() || t("map.offSignals") })}</span>}>
                   <b>{fmtPrice(det()!.inf!.price!)}</b>
                   <Show when={det()!.inf!.price_session && det()!.inf!.price_session !== "regular"}>
-                    <span class="sig-flag">{SESSION_TAG[det()!.inf!.price_session!]}</span></Show>
+                    <span class="sig-flag">{sessionTag(lang, det()!.inf!.price_session!)}</span></Show>
                   <Show when={det()!.inf!.p1 != null}>
-                    <span class="dim">당일 {det()!.inf!.p1! > 0 ? "+" : ""}{det()!.inf!.p1!.toFixed(1)}%</span></Show>
+                    <span class="dim">{t("map.p1", { v: `${det()!.inf!.p1! > 0 ? "+" : ""}${det()!.inf!.p1!.toFixed(1)}%` })}</span></Show>
                 </Show>
               </div>
-              <Show when={sparkFor(det()!.tk)} fallback={<div class="pxl-empty">가격 불러오는 중…</div>}>
-                <Show when={sparkFor(det()!.tk)!.length >= 2} fallback={<div class="pxl-empty">가격 이력 없음</div>}>
-                  <svg class="pxl" viewBox="0 0 360 56" preserveAspectRatio="none" aria-label={`${det()!.tk} 최근 30거래일 종가`}>
+              <Show when={sparkFor(det()!.tk)} fallback={<div class="pxl-empty">{t("map.priceLoading")}</div>}>
+                <Show when={sparkFor(det()!.tk)!.length >= 2} fallback={<div class="pxl-empty">{t("map.noPrice")}</div>}>
+                  <svg class="pxl" viewBox="0 0 360 56" preserveAspectRatio="none" aria-label={t("map.pxAria", { tk: det()!.tk })}>
                     <path d={linePath(sparkFor(det()!.tk)!, 360, 56)} />
                   </svg>
-                  <div class="cap">최근 {sparkFor(det()!.tk)!.length}거래일 종가 {fmtPrice(Math.min(...sparkFor(det()!.tk)!))}–{fmtPrice(Math.max(...sparkFor(det()!.tk)!))} (참고)</div>
+                  <div class="cap">{t("map.pxCap", { n: sparkFor(det()!.tk)!.length, lo: fmtPrice(Math.min(...sparkFor(det()!.tk)!)), hi: fmtPrice(Math.max(...sparkFor(det()!.tk)!)) })}</div>
                 </Show>
               </Show>
-              <button type="button" class="open" onClick={() => props.onOpen(det()!.p, det()!.inf)}>상세 차트·지표 열기</button>
+              <button type="button" class="open" onClick={() => props.onOpen(det()!.p, det()!.inf)}>{t("map.open")}</button>
             </div>
           </Show>
-          <p class="smap-warn">관심이 늘었다는 뜻일 뿐 가격 방향을 예측하지 않습니다.</p>
+          <p class="smap-warn">{t("map.warn")}</p>
         </aside>
       </div>
     </div>

@@ -1,4 +1,5 @@
 /** 기술 지표 계산. */
+import { analysisText, type MsgKey, type Params } from "./i18n";
 
 // 차트 탭은 봉 간격 기준(분·일·주·월·년) — 국내 증권 앱 관례 (#18).
 // key가 API의 range 파라미터 값이고, 각 탭의 조회 구간(range)은 고정폭 캔버스에서
@@ -16,13 +17,28 @@ export interface Point {
   t: number; o: number; h: number; l: number; c: number; v: number | null;
 }
 
-export interface Signal { tone: "up" | "down" | "flat"; label: string; text: string; }
+/**
+ * 분석 문구. label·text 는 한국어(기존 응답 호환)이고, 화면은 label_key·key·params 로 화면 언어 문구를
+ * 다시 만든다(i18n.analysisText).
+ */
+export interface Signal {
+  tone: "up" | "down" | "flat"; label: string; text: string;
+  label_key: MsgKey; key: MsgKey; params?: Params;
+}
+export interface AnalysisMsg { key: MsgKey; params?: Params }
 
 export interface Analysis {
   summary: string;
+  summary_key: MsgKey;
   signals: Signal[];
   indicators: Record<string, number | string | null>;
+  /** indicators.macd_text 의 키 */
+  macd: AnalysisMsg | null;
 }
+
+const sig = (tone: Signal["tone"], label_key: MsgKey, key: MsgKey, params?: Params): Signal => ({
+  tone, label: analysisText("ko", label_key), text: analysisText("ko", key, params), label_key, key, ...(params ? { params } : {}),
+});
 
 function sma(values: number[], n: number): number | null {
   if (values.length < n) return null;
@@ -262,12 +278,12 @@ export function computeOverlays(dailyPoints: Point[], k = 2.0): OverlayRow[] {
   });
 }
 
-/** 1년치 일봉으로 기술 지표를 계산하고 한국어 시그널로 요약한다. */
+/** 1년치 일봉으로 기술 지표를 계산하고 시그널로 요약한다 (한국어 문구 + 화면 언어용 키). */
 export function analyze(dailyPoints: Point[], meta: Record<string, unknown>): Analysis {
   const closes = dailyPoints.map(p => p.c);
   const volumes = dailyPoints.filter(p => p.v).map(p => p.v as number);
   if (closes.length < 5) {
-    return { summary: "시세 데이터가 부족해 분석할 수 없습니다.", signals: [], indicators: {} };
+    return { summary: analysisText("ko", "an.insufficient"), summary_key: "an.insufficient", signals: [], indicators: {}, macd: null };
   }
 
   const metaPrice = meta.regularMarketPrice as number | undefined;
@@ -293,81 +309,80 @@ export function analyze(dailyPoints: Point[], meta: Record<string, unknown>): An
   let score = 0;
   if (sma20 && sma50) {
     if (price > sma20 && sma20 > sma50) {
-      signals.push({ tone: "up", label: "추세", text: "20·50일 이동평균선 위 — 단·중기 상승 추세" });
+      signals.push(sig("up", "an.lbl.trend", "an.trend.up"));
       score += 1;
     } else if (price < sma20 && sma20 < sma50) {
-      signals.push({ tone: "down", label: "추세", text: "20·50일 이동평균선 아래 — 단·중기 하락 추세" });
+      signals.push(sig("down", "an.lbl.trend", "an.trend.down"));
       score -= 1;
     } else {
-      signals.push({ tone: "flat", label: "추세", text: "이동평균선이 엇갈려 방향성이 뚜렷하지 않음" });
+      signals.push(sig("flat", "an.lbl.trend", "an.trend.mixed"));
     }
   }
   if (rsi14 != null) {
     if (rsi14 >= 70) {
-      signals.push({ tone: "down", label: "RSI", text: `RSI ${rsi14.toFixed(0)} — 과매수 구간, 단기 조정 유의` });
+      signals.push(sig("down", "an.lbl.rsi", "an.rsi.over", { v: rsi14.toFixed(0) }));
       score -= 1;
     } else if (rsi14 <= 30) {
-      signals.push({ tone: "up", label: "RSI", text: `RSI ${rsi14.toFixed(0)} — 과매도 구간, 기술적 반등 여지` });
+      signals.push(sig("up", "an.lbl.rsi", "an.rsi.under", { v: rsi14.toFixed(0) }));
       score += 1;
     } else {
-      signals.push({ tone: "flat", label: "RSI", text: `RSI ${rsi14.toFixed(0)} — 중립 구간` });
+      signals.push(sig("flat", "an.lbl.rsi", "an.rsi.neutral", { v: rsi14.toFixed(0) }));
     }
   }
-  let macdText: string | null = null;
+  let macdMsg: AnalysisMsg | null = null;
   if (m) {
     const cross = m.cross;
+    // {when} 은 days 로 화면 언어에서 만든다 (오늘 / N일 전)
     if (cross && cross.days_ago <= 30) {
-      const when = cross.days_ago === 0 ? "오늘" : `${cross.days_ago}일 전`;
-      macdText = (cross.golden ? "골든" : "데드") + `크로스 ${when}`;
+      macdMsg = { key: cross.golden ? "an.macdText.golden" : "an.macdText.dead", params: { days: cross.days_ago } };
     } else {
-      macdText = m.hist > 0 ? "상승 모멘텀" : "하락 모멘텀";
+      macdMsg = { key: m.hist > 0 ? "an.macdText.up" : "an.macdText.down" };
     }
     if (cross && cross.days_ago <= 5) {
-      const when = cross.days_ago === 0 ? "오늘" : `${cross.days_ago}일 전`;
       if (cross.golden) {
-        signals.push({ tone: "up", label: "MACD", text: `골든크로스 ${when} 발생 — 모멘텀 상승 전환` });
+        signals.push(sig("up", "an.lbl.macd", "an.macd.golden", { days: cross.days_ago }));
         score += 1;
       } else {
-        signals.push({ tone: "down", label: "MACD", text: `데드크로스 ${when} 발생 — 모멘텀 하락 전환` });
+        signals.push(sig("down", "an.lbl.macd", "an.macd.dead", { days: cross.days_ago }));
         score -= 1;
       }
     } else if (m.hist > 0) {
-      signals.push({ tone: "up", label: "MACD", text: "MACD가 시그널선 위 — 상승 모멘텀 유지 중" });
+      signals.push(sig("up", "an.lbl.macd", "an.macd.above"));
     } else {
-      signals.push({ tone: "down", label: "MACD", text: "MACD가 시그널선 아래 — 하락 모멘텀 지속" });
+      signals.push(sig("down", "an.lbl.macd", "an.macd.below"));
     }
   }
   if (bb && bb.pctb != null) {
     if (bb.pctb > 100) {
-      signals.push({ tone: "down", label: "볼린저", text: `상단 밴드 이탈 (%B ${bb.pctb.toFixed(0)}) — 단기 과열` });
+      signals.push(sig("down", "an.lbl.bb", "an.bb.above", { v: bb.pctb.toFixed(0) }));
       score -= 1;
     } else if (bb.pctb < 0) {
-      signals.push({ tone: "up", label: "볼린저", text: `하단 밴드 이탈 (%B ${bb.pctb.toFixed(0)}) — 과매도, 반등 여지` });
+      signals.push(sig("up", "an.lbl.bb", "an.bb.below", { v: bb.pctb.toFixed(0) }));
       score += 1;
     }
     if (bb.squeeze) {
-      signals.push({ tone: "flat", label: "볼린저", text: "밴드 폭이 최근 6개월 최저 수준으로 수축 — 큰 변동 임박 가능" });
+      signals.push(sig("flat", "an.lbl.bb", "an.bb.squeeze"));
     }
   }
   if (pos52 != null) {
     if (pos52 >= 80) {
-      signals.push({ tone: "up", label: "52주", text: `52주 범위 상단 ${pos52.toFixed(0)}% 지점 — 고점 부근` });
+      signals.push(sig("up", "an.lbl.w52", "an.w52.high", { v: pos52.toFixed(0) }));
     } else if (pos52 <= 20) {
-      signals.push({ tone: "down", label: "52주", text: `52주 범위 하단 ${pos52.toFixed(0)}% 지점 — 저점 부근` });
+      signals.push(sig("down", "an.lbl.w52", "an.w52.low", { v: pos52.toFixed(0) }));
     } else {
-      signals.push({ tone: "flat", label: "52주", text: `52주 범위의 ${pos52.toFixed(0)}% 지점` });
+      signals.push(sig("flat", "an.lbl.w52", "an.w52.mid", { v: pos52.toFixed(0) }));
     }
   }
   if (volRatio != null) {
     if (volRatio >= 3) {
-      signals.push({ tone: "up", label: "거래량", text: `20일 평균의 ${volRatio.toFixed(1)}배 — 거래 폭증, 관심 급등` });
+      signals.push(sig("up", "an.lbl.vol", "an.vol.spike", { v: volRatio.toFixed(1) }));
       score += 1;
     } else if (volRatio >= 1.5) {
-      signals.push({ tone: "up", label: "거래량", text: `20일 평균의 ${volRatio.toFixed(1)}배 — 평소보다 활발` });
+      signals.push(sig("up", "an.lbl.vol", "an.vol.high", { v: volRatio.toFixed(1) }));
     } else if (volRatio < 0.7) {
-      signals.push({ tone: "flat", label: "거래량", text: `20일 평균의 ${volRatio.toFixed(1)}배 — 한산한 편` });
+      signals.push(sig("flat", "an.lbl.vol", "an.vol.low", { v: volRatio.toFixed(1) }));
     } else {
-      signals.push({ tone: "flat", label: "거래량", text: `20일 평균의 ${volRatio.toFixed(1)}배 — 보통 수준` });
+      signals.push(sig("flat", "an.lbl.vol", "an.vol.normal", { v: volRatio.toFixed(1) }));
     }
   }
   if (closes.length >= 6 && closes[closes.length - 6] && volumes.length >= 20) {
@@ -377,36 +392,34 @@ export function analyze(dailyPoints: Point[], meta: Record<string, unknown>): An
     if (vr5 != null) {
       const chg5Txt = `${chg5 >= 0 ? "+" : ""}${chg5.toFixed(0)}`;
       if (chg5 >= 10 && vr5 < 0.8) {
-        signals.push({ tone: "down", label: "수급", text: `5일간 ${chg5Txt}% 올랐지만 거래량은 감소 — 거래량 없는 상승, 펌핑 유의` });
+        signals.push(sig("down", "an.lbl.flow", "an.flow.thinRally", { v: chg5Txt }));
         score -= 1;
       } else if (chg5 >= 10 && vr5 >= 1.3) {
-        signals.push({ tone: "up", label: "수급", text: `5일간 ${chg5Txt}% 상승에 거래량 증가 동반 — 수급이 뒷받침됨` });
+        signals.push(sig("up", "an.lbl.flow", "an.flow.backedRally", { v: chg5Txt }));
         score += 1;
       } else if (chg5 <= -10 && vr5 >= 1.3) {
-        signals.push({ tone: "down", label: "수급", text: `5일간 ${chg5Txt}% 하락에 거래량 증가 — 매도 압력이 큼` });
+        signals.push(sig("down", "an.lbl.flow", "an.flow.heavyDrop", { v: chg5Txt }));
         score -= 1;
       }
     }
   }
   if (volatility != null && volatility >= 6) {
-    signals.push({ tone: "down", label: "변동성", text: `최근 20일 일평균 ±${volatility.toFixed(1)}% — 변동성이 매우 큼` });
+    signals.push(sig("down", "an.lbl.volatility", "an.volatility.high", { v: volatility.toFixed(1) }));
   }
 
-  let summary: string;
-  if (score >= 2) summary = "단기 기술 지표가 대체로 긍정적입니다.";
-  else if (score <= -2) summary = "단기 기술 지표가 대체로 부정적입니다.";
-  else if (score > 0) summary = "기술 지표가 약간 긍정적이나 확신하기는 이릅니다.";
-  else if (score < 0) summary = "기술 지표가 약간 부정적입니다.";
-  else summary = "기술 지표가 혼조세로, 뚜렷한 방향성이 없습니다.";
+  const summary_key: MsgKey = score >= 2 ? "an.sum.pos2" : score <= -2 ? "an.sum.neg2"
+    : score > 0 ? "an.sum.pos1" : score < 0 ? "an.sum.neg1" : "an.sum.mixed";
 
   return {
-    summary,
+    summary: analysisText("ko", summary_key),
+    summary_key,
     signals,
+    macd: macdMsg,
     indicators: {
       price, sma20, sma50, rsi14,
       high52: hi52, low52: lo52, pos52,
       vol_ratio: volRatio, volatility20: volatility,
-      macd_text: macdText,
+      macd_text: macdMsg ? analysisText("ko", macdMsg.key, macdMsg.params) : null,
       macd_hist: m ? m.hist : null,
       bb_pctb: bb ? bb.pctb : null,
       bb_width: bb ? bb.width : null,

@@ -1,10 +1,21 @@
 ---
 import Layout from "@/layouts/Layout.astro";
 import Dashboard from "@/components/Dashboard.tsx";
+import { firstAcceptLanguage, LANG_COOKIE, readCookie, resolveLang } from "@/lib/i18n";
+
+// 화면 언어 (#206): ?lang > 쿠키(사용자 선택) > Accept-Language. 링크 미리보기 크롤러처럼
+// 언어 정보가 없으면 영어. 같은 URL 이 요청마다 다른 언어가 되므로 캐시에 Vary 를 밝힌다.
+const lang = resolveLang({
+  query: Astro.url.searchParams.get("lang"),
+  saved: readCookie(Astro.request.headers.get("cookie"), LANG_COOKIE),
+  locale: firstAcceptLanguage(Astro.request.headers.get("accept-language")),
+});
+Astro.response.headers.set("Vary", "Cookie, Accept-Language");
+Astro.response.headers.set("Content-Language", lang);
 ---
 
-<Layout>
+<Layout lang={lang}>
   <div class="wrap">
-    <Dashboard client:load />
+    <Dashboard client:load lang={lang} />
   </div>
 </Layout>
