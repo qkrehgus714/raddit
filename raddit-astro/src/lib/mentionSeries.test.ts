@@ -85,3 +85,49 @@ describe("getMentionSeries", () => {
     expect(getMentionSeries(db, "AAA").m).toEqual([6, 6, 9]);
   });
 });
+
+// ── 보관소 추정 (#199) — raddit-reddit/backfill.py 가 만드는 테이블 ──
+const BACKFILL_DDL = `
+CREATE TABLE IF NOT EXISTS mention_backfill (ticker TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'arctic_shift',
+  method TEXT NOT NULL, status TEXT NOT NULL, rank INTEGER, ratio REAL, corr REAL, n_overlap INTEGER,
+  est_from INTEGER, hist_start INTEGER, overlap_end INTEGER, note TEXT, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS mention_backfill_hour (ticker TEXT NOT NULL, sub TEXT NOT NULL, kind TEXT NOT NULL,
+  ts INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (ticker, sub, kind, ts)) WITHOUT ROWID;`;
+
+describe("buildMentionSeries — 보관소 추정(est)", () => {
+  // 이력 시작 12-04(금) 00:00 UTC, 보관소 11-30(월) ~ 12-04
+  const HS = Date.UTC(2026, 11, 4) / 1000;
+  const FROM = Date.UTC(2026, 10, 30) / 1000;
+  const close = (d: number) => Date.UTC(2026, 11, d, 21) / 1000; // EST 16:00 ET
+
+  function seedBackfill(status: string, ratio = 0.5) {
+    const db = getDb()!;
+    saveMentionSnap(db, HS + 21 * H, [it_("AAA", 10, 8)]);
+    db.exec(BACKFILL_DDL);
+    db.prepare("INSERT INTO mention_backfill (ticker, method, status, ratio, corr, est_from, hist_start) VALUES (?,?,?,?,?,?,?)")
+      .run("AAA", "agg", status, ratio, 0.9, FROM, HS);
+    const ins = db.prepare("INSERT INTO mention_backfill_hour VALUES ('AAA', ?, 'comments', ?, ?)");
+    for (let t = FROM; t < HS; t += H) { ins.run("wallstreetbets", t, 2); ins.run("stocks", t, 1); }
+    return db;
+  }
+
+  it("백필 테이블이 없으면 est 는 null", () => {
+    const db = seed(2, () => [it_("AAA", 6, 2)]);
+    expect(buildMentionSeries(db, "AAA").est).toBeNull();
+  });
+
+  it("ready 종목: 이력 시작 전 평일 장 마감마다 직전 24시간 합 × 비율", () => {
+    const s = buildMentionSeries(seedBackfill("ready"), "AAA");
+    expect(s.est).not.toBeNull();
+    // 11-30 마감은 직전 24시간이 보관소 시작 전에 걸쳐 빠진다 → 12-01·02·03
+    expect(s.est!.t).toEqual([close(1), close(2), close(3)]);
+    expect(s.est!.m).toEqual([36, 36, 36]); // (2+1)×24 × 0.5
+    expect(s.est).toMatchObject({ source: "arctic_shift", ratio: 0.5, corr: 0.9, until: HS });
+  });
+
+  it("보정에서 빠진 종목(excluded)·대기 중은 est 를 주지 않는다", () => {
+    expect(buildMentionSeries(seedBackfill("excluded"), "AAA").est).toBeNull();
+    closeDb(); _resetMentionSeriesCache();
+    expect(buildMentionSeries(seedBackfill("waiting"), "AAA").est).toBeNull();
+  });
+});

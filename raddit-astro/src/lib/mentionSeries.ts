@@ -12,6 +12,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { SIGNAL, baselineWindow } from "./signals";
+import { etCloseUtc } from "./mentionOverlay";
 
 export interface MentionSeries {
   ticker: string;
@@ -24,6 +25,27 @@ export interface MentionSeries {
   m: Array<number | null>;
   /** 평소(기준선), 소수 1자리 — m 이 null 이면 null */
   b: Array<number | null>;
+  /** 이력 시작 전 "보관소 추정" (#199) — 백필·보정이 끝난 종목만, 아니면 null */
+  est: MentionEstimate | null;
+}
+
+/**
+ * 보관소 추정 (#199). raddit-reddit/backfill.py 가 Arctic Shift 에서 받은 시간별 언급을
+ * 평일 장 마감(16:00 ET) 직전 24시간으로 합하고, 겹침 구간에서 구한 종목별 비율을 곱한다.
+ * ApeWisdom 굴러가는 24시간 값과 같은 축에 그리되 실측이 아니므로 점선으로 구분한다.
+ */
+export interface MentionEstimate {
+  source: string;
+  /** ApeWisdom / 보관소 — 겹침 구간 정시 스냅샷 비율의 중앙값 */
+  ratio: number;
+  /** 겹침 구간 상관 */
+  corr: number;
+  /** ApeWisdom 이력 시작(초). 추정은 이 전까지만 */
+  until: number;
+  /** 평일 장 마감 시각(초), 오름차순 */
+  t: number[];
+  /** 그 마감 직전 24시간 보관소 언급 × ratio, 소수 1자리 */
+  m: number[];
 }
 
 export const MENTION_SERIES = {
@@ -35,7 +57,7 @@ export const MENTION_SERIES = {
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
 function empty(ticker: string): MentionSeries {
-  return { ticker, K: SIGNAL.K, since: null, t: [], m: [], b: [] };
+  return { ticker, K: SIGNAL.K, since: null, t: [], m: [], b: [], est: null };
 }
 
 /** a(오름차순)에서 x 이상인 첫 인덱스 */
@@ -90,7 +112,37 @@ export function buildMentionSeries(db: DatabaseSync, ticker: string, opts: { day
     out.b.push(round1(b));
   }
   out.since = out.t[0] ?? null;
+  out.est = buildEstimate(db, tk);
   return out;
+}
+
+/** 백필 테이블이 없거나(백필 전·다른 환경) 그 종목이 보정을 통과하지 않았으면 null */
+export function buildEstimate(db: DatabaseSync, ticker: string): MentionEstimate | null {
+  const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mention_backfill'").get();
+  if (!has) return null;
+  const row = db.prepare(
+    "SELECT source, ratio, corr, est_from AS f, hist_start AS u FROM mention_backfill " +
+    "WHERE ticker = ? AND status = 'ready' AND ratio > 0 AND est_from IS NOT NULL AND hist_start IS NOT NULL",
+  ).get(ticker) as { source: string; ratio: number; corr: number; f: number; u: number } | undefined;
+  if (!row) return null;
+  const from = Number(row.f), until = Number(row.u), ratio = Number(row.ratio);
+  const hours = new Map<number, number>();
+  for (const r of db.prepare(
+    "SELECT ts, SUM(n) AS n FROM mention_backfill_hour WHERE ticker = ? AND ts >= ? AND ts < ? GROUP BY ts",
+  ).iterate(ticker, from, until) as Iterable<{ ts: number; n: number }>) hours.set(Number(r.ts), Number(r.n));
+  const est: MentionEstimate = { source: row.source, ratio, corr: Number(row.corr), until, t: [], m: [] };
+  for (let day = Math.floor(from / 86_400) * 86_400; day < until; day += 86_400) {
+    const d = new Date(day * 1000);
+    const wd = d.getUTCDay();
+    if (wd === 0 || wd === 6) continue;
+    const close = etCloseUtc(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    if (close - 86_400 < from || close > until) continue;
+    let sum = 0;
+    for (let h = close - 86_400; h < close; h += 3600) sum += hours.get(h) ?? 0;
+    est.t.push(close);
+    est.m.push(round1(sum * ratio));
+  }
+  return est.t.length ? est : null;
 }
 
 // ── 캐시: 종목별 응답. 이력은 정시에 한 번 쌓이므로 최신 ts 가 같으면 그대로 쓴다. ──
