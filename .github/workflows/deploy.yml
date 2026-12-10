@@ -1,6 +1,6 @@
 name: Deploy (AWS Lightsail)
 
-# main push → 운영(raddit.43-200-205-8.sslip.io), dev push → 개발(raddit-dev.43-200-205-8.sslip.io)
+# main push → 운영(raddit-app.duckdns.org), dev push → 개발(raddit-dev.43-200-205-8.sslip.io)
 on:
   push:
     branches: [main, dev]
@@ -20,7 +20,7 @@ jobs:
         run: |
           case "$GITHUB_REF_NAME" in
             main) echo "env=prod" >> "$GITHUB_OUTPUT"; echo "tag=true" >> "$GITHUB_OUTPUT"
-                  echo "url=https://raddit.43-200-205-8.sslip.io/" >> "$GITHUB_OUTPUT"
+                  echo "url=https://raddit-app.duckdns.org/" >> "$GITHUB_OUTPUT"
                   echo "expect=200" >> "$GITHUB_OUTPUT" ;;
             # 개발은 Caddy basic_auth 뒤에 있다. 비밀번호를 러너에 두지 않고 401(Caddy·TLS 살아 있음)만 본다.
             # 앱 자체 기동은 deploy.sh 가 서버 안에서 127.0.0.1 로 확인하고, 실패하면 앞 단계가 실패한다.
