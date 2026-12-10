@@ -1,7 +1,7 @@
 // raddit 메인 대시보드 — SolidJS 컴포넌트
 // dashboard.html 1,126줄을 컴포넌트화. 모든 기능 100% 동등.
 import { createSignal, createEffect, createComputed, onMount, onCleanup, createMemo, Show, For, type JSX } from "solid-js";
-import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, createSeriesMarkers } from "lightweight-charts";
+import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, LineType, createSeriesMarkers } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams, TickMarkFormatter, ISeriesMarkersPluginApi, SeriesMarker } from "lightweight-charts";
 import { computeDivergences } from "../lib/indicators";
 import { alignEstimate, alignMentions, overlayReadable, OVERLAY_MIN_BARS, OVERLAY_MIN_BARS_MONTH, signalDetailRange, toLineData, type MentionEstimateData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
@@ -495,7 +495,7 @@ export default function Dashboard(props: { lang: Lang }) {
     ma50Series?.applyOptions({ color: cssVar("--ma-slow") });
     bbUpSeries?.applyOptions({ color: ink3 });
     bbLowSeries?.applyOptions({ color: ink3 });
-    chart.applyOptions({ leftPriceScale: { borderColor: line } });
+    chart.applyOptions({ layout: { panes: { separatorColor: line } } });
     menMSeries?.applyOptions({ color: cssVar("--mention") });
     menESeries?.applyOptions({ color: cssVar("--mention") });
     menBSeries?.applyOptions({ color: cssVar("--mention-b") });
@@ -507,7 +507,7 @@ export default function Dashboard(props: { lang: Lang }) {
     const ink3 = cssVar("--ink-3"), line = cssVar("--line"), card = cssVar("--card");
     chart = createChart(chartContainerRef, {
       autoSize: true,
-      layout: { attributionLogo: false, background: { type: ColorType.Solid, color: card }, textColor: ink3 },
+      layout: { attributionLogo: false, background: { type: ColorType.Solid, color: card }, textColor: ink3, panes: { separatorColor: line, enableResize: false } },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: { color: ink3, labelBackgroundColor: card },
@@ -539,22 +539,28 @@ export default function Dashboard(props: { lang: Lang }) {
     ma50Series = chart.addSeries(LineSeries, { color: cssVar("--ma-slow"), lineWidth: 2, lineStyle: LineStyle.Dotted, ...lineOpts });
     bbUpSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
     bbLowSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
-    // 레딧 언급은 단위가 달라(회) 왼쪽 축에 따로 — 거래량 막대(아래 18%) 위로 그린다
-    // 언급 수는 음수가 없다 — 자동 범위 하한을 0 에 붙이고, 여백에 생기는 음수 눈금은 비운다
+    // 레딧 언급은 가격 아래 따로 칸(pane)에 그린다 (#215). 칸은 가격과 시간축 하나를 함께 써서 봉 칸·세로 격자·
+    // 십자선이 그대로 맞고, 세로축(오른쪽)·가로 격자는 언급 칸 것이라 0·평소·×3 선이 눈금과 같은 자로 읽힌다.
+    // 예전엔 가격 칸 위 띠에 왼쪽 축을 겹쳐, 가로 격자가 가격 눈금이라 평소·×3 점선이 축 라벨과 어긋나 보였다.
+    // 언급 수는 음수가 없다 — 자동 범위 하한을 0 에 붙인다
     const menFmt = { type: "custom" as const, formatter: (v: number) => (v < 0 ? "" : t("chart.menUnit", { n: Math.round(v) })), minMove: 0.1 };
     const menScale = (base: () => any) => {
       const r = base();
       return r ? { ...r, priceRange: { minValue: 0, maxValue: Math.max(r.priceRange.maxValue, 4) } } : r;
     };
-    const menOpts: any = { priceScaleId: "left", priceFormat: menFmt, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: menScale };
-    menKSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-k"), lineWidth: 1, lineStyle: LineStyle.SparseDotted, lastValueVisible: false, ...menOpts });
-    menBSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-b"), lineWidth: 1, lineStyle: LineStyle.Dashed, lastValueVisible: false, ...menOpts });
-    // 마지막 값 배지는 두지 않는다 — 왼쪽 축 라벨이 겹쳐 어지러웠다(#189). 값은 툴팁으로.
-    menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lastValueVisible: false, ...menOpts });
+    const menOpts: any = { priceFormat: menFmt, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: menScale };
+    menKSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-k"), lineWidth: 1, lineStyle: LineStyle.SparseDotted, lastValueVisible: false, ...menOpts }, MEN_PANE);
+    menBSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-b"), lineWidth: 1, lineStyle: LineStyle.Dashed, lastValueVisible: false, ...menOpts }, MEN_PANE);
+    // 마지막 값 배지는 두지 않는다(#189). 값은 툴팁으로.
+    menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lastValueVisible: false, ...menOpts }, MEN_PANE);
     // 보관소 추정(#199): 같은 축·같은 색, 점선 — 실측(실선)과 모양으로만 구분한다
-    menESeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lineStyle: LineStyle.Dotted, lastValueVisible: false, ...menOpts });
+    menESeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lineStyle: LineStyle.Dotted, lastValueVisible: false, ...menOpts }, MEN_PANE);
     menMarkers = createSeriesMarkers(menMSeries, []);
-    chart.priceScale("left").applyOptions({ scaleMargins: MEN_BAND.mention, borderColor: line });
+    chart.priceScale("right", MEN_PANE).applyOptions({ scaleMargins: { top: 0.12, bottom: 0.04 }, borderColor: line });
+    const [pricePane, menPane] = chart.panes();
+    pricePane.setStretchFactor(MEN_STRETCH.price);
+    menPane.setStretchFactor(MEN_STRETCH.mention);
+    menPane.setVisible(false);
     chart.subscribeCrosshairMove(onCrosshair);
   }
 
@@ -680,10 +686,13 @@ export default function Dashboard(props: { lang: Lang }) {
     })));
     volSeries!.setData(pts.filter((p: any) => p.v).map((p: any) => ({ time: p.t as UTCTimestamp, value: p.v, color: cssVar("--bar") })));
 
+    // 지표 선은 캔들 봉 시각에만 둔다 (#215) — 서버 지표는 계산용 앞 구간(일봉이면 반년)까지 와서, 그대로 넣으면
+    // 그 시각들이 시간축 칸으로 끼어 캔들이 오른쪽으로 밀리고 빈 왼쪽에 지표 선만 남았다
+    const candleTimes = new Set(pts.map((p: any) => p.t as number));
     const toLine = (key: string) => {
       if (!data.overlays) return [];
       const m = new Map<number, any>();
-      for (const o of data.overlays) if (o[key] != null) m.set(o.t, o);
+      for (const o of data.overlays) if (o[key] != null && candleTimes.has(o.t)) m.set(o.t, o);
       return [...m.values()].sort((a, b) => a.t - b.t).map((o: any) => ({ time: o.t as UTCTimestamp, value: o[key] }));
     };
     ma20Series!.setData(toLine("s20"));
@@ -734,33 +743,17 @@ export default function Dashboard(props: { lang: Lang }) {
   }
 
   // ── 레딧 언급 겹침 (#187) ──
-  /**
-   * 언급 띠 (#189): 언급 선을 그릴 땐 차트를 위아래로 나눈다 — 위 띠에 언급, 가운데 캔들, 아래 거래량.
-   * 같은 높이에 겹치면 언급 선이 캔들을 가로질러 가격 신호처럼 읽혔다.
-   */
-  const MEN_BAND = {
-    mention: { top: 0.03, bottom: 0.75 },
-    candleWith: { top: 0.3, bottom: 0.2 },
-    candleWithout: { top: 0.2, bottom: 0.1 }, // lightweight-charts 기본값
-  };
-
-  /**
-   * 왼쪽(언급) 축 켜고 끄기. lightweight-charts 5.3 은 오버레이 시리즈(거래량)의 마지막 값 라벨을
-   * 보이는 모든 축에 그린다(_backLabels → 오버레이는 어느 축이든 라벨을 돌려준다). 그래서 왼쪽 축이
-   * 보이는 동안엔 거래량 라벨·가격선을 끈다 — 거래량은 툴팁에 있다 (#189).
-   */
-  function setLeftAxis(visible: boolean) {
-    chart?.applyOptions({ leftPriceScale: { visible } });
-    volSeries?.applyOptions({ lastValueVisible: !visible, priceLineVisible: !visible });
-  }
+  /** 언급 칸 번호와 높이 비 (#215) — 가격 3 : 언급 1. 언급이 없으면 칸을 숨겨 가격이 전부 쓴다. */
+  const MEN_PANE = 1;
+  const MEN_STRETCH = { price: 3, mention: 1 };
+  const menPaneVisible = (v: boolean) => chart?.panes()[MEN_PANE]?.setVisible(v);
 
   function clearMentions() {
     menMSeries?.setData([]); menBSeries?.setData([]); menKSeries?.setData([]); menESeries?.setData([]);
     menMarkers?.setMarkers([]);
     mentionByTime = new Map(); estByTime = new Map();
     setMenDrawn(false); setMenSwitch(false); setMenEstDrawn(false);
-    setLeftAxis(false);
-    candleSeries?.priceScale().applyOptions({ scaleMargins: MEN_BAND.candleWithout });
+    menPaneVisible(false);
   }
 
   /** 지금 차트 봉에 언급 선을 맞춰 그린다. 봉·언급 둘 중 하나라도 없으면 비운다. */
@@ -793,8 +786,12 @@ export default function Dashboard(props: { lang: Lang }) {
       return;
     }
     // 공백 칸은 lightweight-charts 가 앞뒤를 이어 버리므로 toLineData 가 공백 앞 점을 투명하게 해 끊는다
+    // 5분봉은 정시 값이 다음 정시까지 이어지는 계단 — 값이 바뀐 시각의 봉에서 꺾인다 (#215)
+    const steps = data.range === "min";
     const line = (f: (p: OverlayPoint) => number | null) =>
-      toLineData(pts, f).map(d => ({ ...d, time: d.time as UTCTimestamp }));
+      toLineData(pts, f, { steps }).map(d => ({ ...d, time: d.time as UTCTimestamp }));
+    const lineType = steps ? LineType.WithSteps : LineType.Simple;
+    for (const sr of [menMSeries, menBSeries, menKSeries]) sr?.applyOptions({ lineType });
     menMSeries.setData(line(p => p.m));
     menBSeries!.setData(line(p => p.b));
     menKSeries!.setData(line(p => p.k));
@@ -808,10 +805,7 @@ export default function Dashboard(props: { lang: Lang }) {
       }
       setMenEstDrawn(true);
     }
-    candleSeries?.priceScale().applyOptions({ scaleMargins: MEN_BAND.candleWith });
-    // 좁은 화면에선 왼쪽 축 눈금을 숨겨 캔들 폭을 지킨다 — 값은 툴팁으로
-    const narrow = (chartWrapRef?.clientWidth ?? 999) < 480;
-    setLeftAxis(!narrow);
+    menPaneVisible(true);
     setMenDrawn(true);
     const estNote = estVals.length && md.est
       ? t("men.estNote", { until: fmtMd(md.est.until), ratio: md.est.ratio.toFixed(2), corr: md.est.corr.toFixed(2) })

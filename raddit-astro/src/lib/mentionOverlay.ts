@@ -5,9 +5,14 @@
  * 그대로 넣으면 그 시각이 칸으로 끼어 일봉 사이에 시간 칸 24개가 생기고 캔들 간격이 무너진다.
  * 그래서 언급 값을 봉 시각에 맞춰 내린다.
  *
- * 5분봉: 직전 정시 스냅샷을 최대 3시간 이어 받는다(수집이 한 번 빠져도 선이 끊기지 않게).
+ * 5분봉 (#215): 정시 스냅샷은 그 시각을 담은 봉에 붙고, 다음 정시 전까지 계단으로 이어진다.
+ * 선은 첫 스냅샷이 든 봉에서 시작해 마지막 스냅샷이 든 봉에서 끝난다 — 그 뒤 봉(진행 중인 시간)으로
+ * 늘이지 않는다. 정시 스냅샷이 빠진 시간은 빈 칸이다. 예전엔 직전 값을 3시간까지 이어 받아 선이 캔들 폭
+ * 전체를 덮었고, 언제 잰 값인지 캔들 시각과 맞지 않았다.
  *
  * 일·주·월·년봉: 그 봉 마지막 거래일 장 마감(16:00 ET) 시각의 24시간 언급 하나를 쓴다 (#189).
+ * 봉 구간은 달력으로 정한다(일·주 = 24시간·7일, 월·년 = 다음 달·해 첫날 0시 ET) — 다음 봉 시각으로
+ * 자르면 야후가 끝에 붙이는 실시간 봉(예: 수 21:00:01) 때문에 진행 중인 주·월 봉이 끝난 봉처럼 값을 받았다.
  * 예전엔 "봉 구간 안 마지막 스냅샷"이었는데, 일봉 시각이 개장(09:30 ET)이라 구간이 다음 날
  * 개장 전까지 이어져 다음 날 아침 값·주말 값이 평일 봉에 들어갔다(NET 일봉의 V 자). 마감이
  * 아직 안 온 봉(오늘 진행 중)과 마감 시각 스냅샷이 없는 봉은 그리지 않는다 — 불완전한 값을
@@ -36,8 +41,8 @@ export const OVERLAY_BAR_SEC: Record<string, number> = {
   month: 31 * 86_400,
   year: 366 * 86_400,
 };
-/** 봉 구간 안에 스냅샷이 없을 때 직전 스냅샷을 이어 받는 최대 시간 */
-export const OVERLAY_HOLD_SEC = 3 * 3600;
+/** 언급 스냅샷 간격 — 정시마다 하나. 한 스냅샷 값은 다음 정시 전까지만 유효하다 */
+export const OVERLAY_SAMPLE_SEC = 3600;
 
 /** ×3 기준선 — 판정과 같은 평활: (M+K) ≥ 3(B+K) ⇔ M ≥ 3(B+K) − K. 지도 스파크와 같은 식. */
 export const k3Of = (b: number, K: number) => 3 * (b + K) - K;
@@ -58,6 +63,22 @@ function etParts(sec: number) {
 export function etCloseUtc(y: number, mo: number, d: number): number {
   const est = Date.UTC(y, mo - 1, d, 21) / 1000;
   return etParts(est).h === 16 ? est : est - 3600;
+}
+
+/** ET 날짜의 0시 epoch 초 */
+function etMidnightUtc(y: number, mo: number, d: number): number {
+  const est = Date.UTC(y, mo - 1, d, 5) / 1000;
+  return etParts(est).h === 0 ? est : est - 3600;
+}
+
+/** 일·주·월·년 봉 t 의 구간 끝(제외) — 달력 기준 */
+export function coarseBarEnd(t: number, range: string): number {
+  if (range === "day") return t + 86_400;
+  if (range === "week") return t + 7 * 86_400;
+  const p = etParts(t);
+  if (range === "month") return p.mo === 12 ? etMidnightUtc(p.y + 1, 1, 1) : etMidnightUtc(p.y, p.mo + 1, 1);
+  if (range === "year") return etMidnightUtc(p.y + 1, 1, 1);
+  return t + (OVERLAY_BAR_SEC[range] ?? 86_400);
 }
 
 /**
@@ -91,18 +112,20 @@ function lastBefore(t: number[], x: number): number {
 export function alignMentions(s: MentionSeriesData, barTimes: number[], range: string): Array<OverlayPoint | OverlayGap> {
   if (!s.t.length || !barTimes.length) return [];
   const bars = [...new Set(barTimes)].sort((a, b) => a - b);
-  const nominal = OVERLAY_BAR_SEC[range] ?? OVERLAY_BAR_SEC.day;
   const intraday = range === "min";
-  const lastSnap = s.t[s.t.length - 1];
+  const last = s.t.length - 1;
+  const lastSnap = s.t[last];
   const out: Array<OverlayPoint | OverlayGap> = [];
   for (let i = 0; i < bars.length; i++) {
     const t = bars[i];
-    const end = Math.min(i + 1 < bars.length ? bars[i + 1] : Infinity, t + nominal);
     let j: number;
     if (intraday) {
+      // 봉 [t, end) 에 든 스냅샷, 없으면 한 시간 안의 직전 정시 값(계단). 마지막 스냅샷 뒤 봉은 비운다.
+      const end = Math.min(i + 1 < bars.length ? bars[i + 1] : Infinity, t + OVERLAY_BAR_SEC.min);
       j = lastBefore(s.t, end);
-      if (j >= 0 && s.t[j] < Math.min(t, end - OVERLAY_HOLD_SEC)) j = -1;
+      if (j >= 0 && (s.t[j] <= t - OVERLAY_SAMPLE_SEC || (j === last && s.t[j] < t))) j = -1;
     } else {
+      const end = coarseBarEnd(t, range);
       const close = lastCloseIn(t, end);
       // 마감 전(진행 중)이거나 이력 시작 전에 마감한 봉 → 값 없음 (앞뒤 빈 칸은 아래에서 버린다)
       if (close == null || close > lastSnap) { out.push({ time: t }); continue; }
@@ -167,16 +190,24 @@ export function signalDetailRange(since: number | null, nowSec: number): "min" |
  * 정렬 결과 → LineSeries 데이터. lightweight-charts(v5.3)는 값 없는 칸(whitespace)을 건너뛰고
  * 앞뒤 점을 그대로 잇는다. 선분 (i−1 → i) 은 점 i−1 의 색으로 그려지므로, 공백 바로 앞 점을
  * 투명하게 해 공백을 건너는 선분을 지운다. f 가 null 을 내는 점(평소 없음)도 공백으로 본다.
+ *
+ * steps(계단선, #215): 선분 (i−1 → i) 은 y(i−1) 가로선(점 i−1 색) + x(i) 세로선(점 i 색)이라, 투명 점만으론
+ * 공백 끝에 세로선이 남는다. 투명 점 값을 다음 값에 맞춰 그 세로선을 길이 0 으로 만든다. 투명 점 자기 값은
+ * 계단선에서 원래 공백을 건너는 가로선에만 쓰이므로(투명) 보이는 모양은 바뀌지 않는다 — 값은 툴팁이 보여 준다.
  */
 export function toLineData(
-  pts: Array<OverlayPoint | OverlayGap>, f: (p: OverlayPoint) => number | null,
+  pts: Array<OverlayPoint | OverlayGap>, f: (p: OverlayPoint) => number | null, opts: { steps?: boolean } = {},
 ): Array<{ time: number; value: number; color?: string }> {
   const out: Array<{ time: number; value: number; color?: string }> = [];
   let gapAfterLast = false;
   for (const p of pts) {
     const v = "m" in p ? f(p) : null;
     if (v == null) { gapAfterLast = true; continue; }
-    if (gapAfterLast && out.length) out[out.length - 1].color = "transparent";
+    if (gapAfterLast && out.length) {
+      const prev = out[out.length - 1];
+      prev.color = "transparent";
+      if (opts.steps) prev.value = v;
+    }
     gapAfterLast = false;
     out.push({ time: p.time, value: v });
   }
