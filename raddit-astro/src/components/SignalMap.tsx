@@ -32,8 +32,6 @@ import { fmtPrice, SESSION_TAG, STAGE_DESC, STAGE_NAME, type PriceSession, type 
 export interface MapSigInfo {
   ticker: string; name: string | null; stage: Stage;
   price: number | null; price_session?: PriceSession | null; p1: number | null;
-  /** 최근 뉴스 제목 — 신호 카드에 한 줄(있을 때만) */
-  news_title?: string | null;
 }
 /** 지도에서 고른 종목의 그 시각 값. at = "12:00" 같은 KST 시각 */
 export interface MapPick {
@@ -511,32 +509,38 @@ export default function SignalMap(props: {
 
   return (
     <div class="smap">
-      <div class="smap-split">
-        <section class="smap-map">
-          <div class="smap-head">
-            <h2>레딧 언급 지도</h2>
-            <p class="smap-lede">가로 평소 언급 · 세로 지금 언급(로그). 색칠한 영역(×3 위)이 신호 구역.</p>
-          </div>
-          <Show when={n() > 1}>
-            <div class="smap-player">
-              <button type="button" class="pp" onClick={togglePlay} disabled={ps().reduced}
-                aria-label={ps().playing ? "일시정지" : "72시간 재생"} title={ps().reduced ? "움직임 줄이기 설정이라 자동 재생을 끕니다" : ""}>
-                <Show when={ps().playing} fallback={<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1 L12 7 L3 13 Z" fill="currentColor" /></svg>}>
-                  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1" width="3.5" height="12" fill="currentColor" /><rect x="8.5" y="1" width="3.5" height="12" fill="currentColor" /></svg>
-                </Show>
-              </button>
-              <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} KST{isLiveFrame() ? " · 실시간" : ""}</small></div>
-              <select class="spd" aria-label="재생 속도" disabled={ps().reduced} value={String(ps().speed)}
-                onChange={(e) => setPs({ ...ps(), speed: Number(e.currentTarget.value) as Speed })}>
-                <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
-              </select>
-              <input type="range" class="sl" min="0" max={last()} step={ps().reduced ? 1 : 0.01} value={ps().pos}
-                aria-label="지도 시각" aria-valuetext={at() ? `${at()!.day} ${at()!.hm}` : ""}
-                onInput={(e) => seek(Number(e.currentTarget.value))} />
-              <button type="button" class="live" classList={{ on: ps().follow }} onClick={toLatest} disabled={ps().follow}>최신</button>
-            </div>
+      <div class="smap-head">
+        <h2>레딧 언급 지도</h2>
+        <span class="smap-at">
+          <Show when={liveInfo()?.checked} fallback={"지도 이력 1시간 단위"}>
+            실시간 {hms(liveInfo()!.checked)} 확인 · 값 변경 {hms(liveInfo()!.changed).slice(0, 5)} ·
+            {" "}레딧 언급(ApeWisdom 24시간 누계)을 서버가 {liveInfo()!.poll >= 120 ? `${Math.round(liveInfo()!.poll / 60)}분` : `${liveInfo()!.poll}초`}마다 확인 · 지도 이력 1시간 단위
           </Show>
-        <div class="smap-left" ref={wrap}>
+        </span>
+      </div>
+      <Show when={n() > 1}>
+        <div class="smap-player">
+          <button type="button" class="pp" onClick={togglePlay} disabled={ps().reduced}
+            aria-label={ps().playing ? "일시정지" : "72시간 재생"} title={ps().reduced ? "움직임 줄이기 설정이라 자동 재생을 끕니다" : ""}>
+            <Show when={ps().playing} fallback={<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1 L12 7 L3 13 Z" fill="currentColor" /></svg>}>
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1" width="3.5" height="12" fill="currentColor" /><rect x="8.5" y="1" width="3.5" height="12" fill="currentColor" /></svg>
+            </Show>
+          </button>
+          <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} KST{isLiveFrame() ? " · 실시간" : ""}</small></div>
+          <select class="spd" aria-label="재생 속도" disabled={ps().reduced} value={String(ps().speed)}
+            onChange={(e) => setPs({ ...ps(), speed: Number(e.currentTarget.value) as Speed })}>
+            <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+          </select>
+          <input type="range" class="sl" min="0" max={last()} step={ps().reduced ? 1 : 0.01} value={ps().pos}
+            aria-label="지도 시각" aria-valuetext={at() ? `${at()!.day} ${at()!.hm}` : ""}
+            onInput={(e) => seek(Number(e.currentTarget.value))} />
+          <button type="button" class="live" classList={{ on: ps().follow }} onClick={toLatest} disabled={ps().follow}>최신</button>
+        </div>
+      </Show>
+      <p class="smap-sub">가로 = 평소 언급, 세로 = 지금 언급(24시간, 둘 다 로그). 색칠한 영역은 평소의 3배를 넘은 곳 — 등급(관찰·급증·강)은 배수에 최소 언급 수와 증가량 조건까지 맞아야 붙습니다.
+        {tempBase() ? " 평소 기준을 낼 시간 스냅샷이 부족해 평소 = 24시간 전 값입니다." : ""}</p>
+      <div class="smap-split">
+        <section class="smap-left" ref={wrap}>
           <Show when={hist() && n() > 0 && scale()} fallback={
             <div class="smap-empty" style={{ height: `${box().H}px` }}>
               {err() || (hist() ? "이력이 아직 없습니다" : <span class="smap-skel" aria-label="불러오는 중" />)}
@@ -616,15 +620,6 @@ export default function SignalMap(props: {
               </g>
             </svg>
           </Show>
-        </div>
-          <p class="smap-sub">가로 = 평소 언급, 세로 = 지금 언급(24시간, 둘 다 로그). 색칠한 영역은 평소의 3배를 넘은 곳 — 등급(관찰·급증·강)은 배수에 최소 언급 수와 증가량 조건까지 맞아야 붙습니다.
-            {tempBase() ? " 평소 기준을 낼 시간 스냅샷이 부족해 평소 = 24시간 전 값입니다." : ""}</p>
-          <p class="smap-at">
-            <Show when={liveInfo()?.checked} fallback={"지도 이력 1시간 단위"}>
-              실시간 {hms(liveInfo()!.checked)} 확인 · 값 변경 {hms(liveInfo()!.changed).slice(0, 5)} ·
-              {" "}레딧 언급(ApeWisdom 24시간 누계)을 서버가 {liveInfo()!.poll >= 120 ? `${Math.round(liveInfo()!.poll / 60)}분` : `${liveInfo()!.poll}초`}마다 확인 · 지도 이력 1시간 단위
-            </Show>
-          </p>
         </section>
 
         <aside class="smap-right">
@@ -638,16 +633,11 @@ export default function SignalMap(props: {
                 const c = () => counted(tk, it().m, it().ratio);
                 return (
                   <li classList={{ flash: flash().has(tk) }}>
-                    <button type="button" class="scard" classList={{ sel: sel() === tk }} onClick={() => choose(tk)}>
-                      <span class="t1"><span class="t">{tk}</span><span class="lv">{LV_KO[it().level]}</span>
+                    <button type="button" classList={{ sel: sel() === tk }} onClick={() => choose(tk)}>
+                      <span class="t">{tk}</span>
+                      <span class="m">{Math.round(c().m)}회 · 평소 {fmtB(it().b)}<span class="lv">{LV_KO[it().level]}</span>
                         <Show when={inf() && atNow()}><span class="st" title={STAGE_DESC[inf()!.stage]}>{STAGE_NAME[inf()!.stage]}</span></Show></span>
                       <span class="x">×{c().ratio.toFixed(1)}</span>
-                      <span class="m"><span>지금 <b>{Math.round(c().m)}회</b> · 평소 {fmtB(it().b)}</span>
-                        <Show when={inf() && atNow() && inf()!.price != null}>
-                          <span class="pxr">참고 {fmtPrice(inf()!.price!)}<Show when={inf()!.price_session && inf()!.price_session !== "regular"}>{" "}{SESSION_TAG[inf()!.price_session!]}</Show>
-                            <Show when={inf()!.p1 != null}>{" "}({inf()!.p1! > 0 ? "+" : ""}{inf()!.p1!.toFixed(1)}%)</Show></span>
-                        </Show></span>
-                      <Show when={inf()?.news_title}><span class="news" title={inf()!.news_title!}>{inf()!.news_title}</span></Show>
                     </button>
                   </li>
                 );
