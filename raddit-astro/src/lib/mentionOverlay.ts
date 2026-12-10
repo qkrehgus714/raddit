@@ -6,9 +6,10 @@
  * 그래서 언급 값을 봉 시각에 맞춰 내린다.
  *
  * 5분봉 (#215): 정시 스냅샷은 그 시각을 담은 봉에 붙고, 다음 정시 전까지 계단으로 이어진다.
- * 선은 첫 스냅샷이 든 봉에서 시작해 마지막 스냅샷이 든 봉에서 끝난다 — 그 뒤 봉(진행 중인 시간)으로
- * 늘이지 않는다. 정시 스냅샷이 빠진 시간은 빈 칸이다. 예전엔 직전 값을 3시간까지 이어 받아 선이 캔들 폭
- * 전체를 덮었고, 언제 잰 값인지 캔들 시각과 맞지 않았다.
+ * 선은 첫 스냅샷이 든 봉에서 시작한다. 마지막 스냅샷 값은 굴러가는 24시간 값이라 다음 정시 전까지 현재값이므로
+ * 최신 봉까지 평평하게 이어진다(19:00 값이 19:37 봉까지). 다음 정시 스냅샷은 수집·캐시로 몇 분 늦게 보이므로
+ * 끝에서만 정시 뒤 20분까지 더 잇는다. 그보다 늦거나 가운데 빠진 정시는 빈 칸이다. 예전엔 직전 값을 3시간까지
+ * 이어 받아 빠진 정시를 덮었다.
  *
  * 일·주·월·년봉: 그 봉 마지막 거래일 장 마감(16:00 ET) 시각의 24시간 언급 하나를 쓴다 (#189).
  * 봉 구간은 달력으로 정한다(일·주 = 24시간·7일, 월·년 = 다음 달·해 첫날 0시 ET) — 다음 봉 시각으로
@@ -43,6 +44,8 @@ export const OVERLAY_BAR_SEC: Record<string, number> = {
 };
 /** 언급 스냅샷 간격 — 정시마다 하나. 한 스냅샷 값은 다음 정시 전까지만 유효하다 */
 export const OVERLAY_SAMPLE_SEC = 3600;
+/** 마지막 스냅샷 뒤 다음 정시 스냅샷이 보이기까지 기다려 주는 시간 — 수집 지연 + 서버·화면 캐시(5분씩) */
+export const OVERLAY_TAIL_GRACE_SEC = 20 * 60;
 
 /** ×3 기준선 — 판정과 같은 평활: (M+K) ≥ 3(B+K) ⇔ M ≥ 3(B+K) − K. 지도 스파크와 같은 식. */
 export const k3Of = (b: number, K: number) => 3 * (b + K) - K;
@@ -113,17 +116,18 @@ export function alignMentions(s: MentionSeriesData, barTimes: number[], range: s
   if (!s.t.length || !barTimes.length) return [];
   const bars = [...new Set(barTimes)].sort((a, b) => a - b);
   const intraday = range === "min";
-  const last = s.t.length - 1;
-  const lastSnap = s.t[last];
+  const lastSnap = s.t[s.t.length - 1];
   const out: Array<OverlayPoint | OverlayGap> = [];
   for (let i = 0; i < bars.length; i++) {
     const t = bars[i];
     let j: number;
     if (intraday) {
-      // 봉 [t, end) 에 든 스냅샷, 없으면 한 시간 안의 직전 정시 값(계단). 마지막 스냅샷 뒤 봉은 비운다.
+      // 봉 [t, end) 에 든 스냅샷, 없으면 한 시간 안의 직전 정시 값(계단). 그보다 오래되면 빈 칸 —
+      // 마지막 스냅샷만 다음 정시가 늦게 보이는 만큼 더 잇는다.
       const end = Math.min(i + 1 < bars.length ? bars[i + 1] : Infinity, t + OVERLAY_BAR_SEC.min);
       j = lastBefore(s.t, end);
-      if (j >= 0 && (s.t[j] <= t - OVERLAY_SAMPLE_SEC || (j === last && s.t[j] < t))) j = -1;
+      const grace = j === s.t.length - 1 ? OVERLAY_TAIL_GRACE_SEC : 0;
+      if (j >= 0 && s.t[j] <= t - OVERLAY_SAMPLE_SEC - grace) j = -1;
     } else {
       const end = coarseBarEnd(t, range);
       const close = lastCloseIn(t, end);

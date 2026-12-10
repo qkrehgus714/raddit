@@ -40,21 +40,40 @@ describe("alignMentions — 5분봉", () => {
     expect(pts[12].m).toBe(9);  // 01:00
   });
 
-  it("5분봉: 마지막 스냅샷이 든 봉에서 끝난다 — 그 뒤 봉으로 늘이지 않는다", () => {
+  it("5분봉: 마지막 스냅샷 값은 다음 정시 전까지 최신 봉으로 이어진다 — 굴러가는 24시간 값은 그때까지 현재값", () => {
     const s = series(1, () => 7);
-    const bars = [T0, T0 + 300, T0 + 2 * H, T0 + 3 * H];
-    const pts = alignMentions(s, bars, "min");
-    expect(pts).toEqual([{ time: T0, m: 7, b: 2, k: 10 }]);
+    const bars = [T0, T0 + 300, T0 + H - 300];
+    expect(valued(alignMentions(s, bars, "min")).map(p => p.time)).toEqual(bars);
   });
 
-  it("5분봉: AVGO 18:00~19:37 KST — 선은 18:00 봉부터 19:00 봉까지, 진행 중 봉 앞에서 끝난다", () => {
+  it("5분봉: 다음 정시 스냅샷이 수집·캐시로 늦게 와도 최신 봉까지 잇는다 — 정시 뒤 20분까지", () => {
+    const s = series(1, () => 7);
+    const bars = [T0, T0 + H, T0 + H + 15 * 60];
+    expect(valued(alignMentions(s, bars, "min")).map(p => p.time)).toEqual(bars);
+  });
+
+  it("5분봉: 다음 정시 뒤 20분이 지나도 스냅샷이 없으면 빠진 정시 — 끝에서도 더 잇지 않는다", () => {
+    const s = series(1, () => 7);
+    const bars = [T0, T0 + 300, T0 + H + 25 * 60, T0 + 2 * H];
+    const pts = alignMentions(s, bars, "min");
+    expect(pts).toEqual([{ time: T0, m: 7, b: 2, k: 10 }, { time: T0 + 300, m: 7, b: 2, k: 10 }]);
+  });
+
+  it("5분봉: 가운데 빠진 정시는 늦음 여유 없이 빈 칸 — 다음 스냅샷이 이미 있으면", () => {
+    const s = { t: [T0, T0 + 2 * H], m: [4, 9], b: [2, 2], K: 2 };
+    const pts = alignMentions(s, [T0, T0 + H, T0 + H + 300, T0 + 2 * H], "min");
+    expect(pts.map(p => "m" in p)).toEqual([true, false, false, true]);
+  });
+
+  it("5분봉: AVGO 18:00~19:37 KST — 선은 18:00 봉부터 최신 봉(19:37)까지, 19:00 뒤는 19:00 값으로 평평하게", () => {
     const S9 = T0 + 9 * H; // 18:00 KST
     const s = { t: [S9 - H, S9, S9 + H], m: [210, 217, 219], b: [19, 19, 19], K: 2 };
     const bars = Array.from({ length: 20 }, (_, j) => S9 + j * 300).concat(S9 + H + 37 * 60 + 45);
     const pts = valued(alignMentions(s, bars, "min"));
     expect(pts[0]).toMatchObject({ time: S9, m: 217 });
-    expect(pts.at(-1)).toMatchObject({ time: S9 + H, m: 219 });
-    expect(pts.length).toBe(13);
+    expect(pts.find(p => p.time === S9 + H)?.m).toBe(219);
+    expect(pts.at(-1)).toMatchObject({ time: S9 + H + 37 * 60 + 45, m: 219 });
+    expect(pts.length).toBe(21);
     expect(pts.find(p => p.time === S9 + 55 * 60)?.m).toBe(217); // 바뀌는 건 19:00 봉에서
   });
 
@@ -71,7 +90,7 @@ describe("alignMentions — 5분봉", () => {
     const s = { t: [T0, T0 + H], m: [4, 9], b: [2, 2], K: 2 };
     const bars = [T0 + H - 120, T0 + H + 180];
     const pts = alignMentions(s, bars, "min");
-    expect(pts).toEqual([{ time: T0 + H - 120, m: 9, b: 2, k: 10 }]);
+    expect(pts[0]).toEqual({ time: T0 + H - 120, m: 9, b: 2, k: 10 }); // 01:00 스냅샷은 00:58 봉에
   });
 
   it("그 시각 목록 밖(m=null)이면 그 봉은 값 없는 칸", () => {
