@@ -130,4 +130,11 @@ describe("buildMentionSeries — 보관소 추정(est)", () => {
     closeDb(); _resetMentionSeriesCache();
     expect(buildMentionSeries(seedBackfill("waiting"), "AAA").est).toBeNull();
   });
+
+  it("새 스냅샷이 없어도 백필 보정이 끝나면 캐시를 다시 계산한다", () => {
+    const db = seedBackfill("waiting");
+    expect(getMentionSeries(db, "AAA").est).toBeNull();
+    db.prepare("UPDATE mention_backfill SET status = 'ready', updated_at = 123 WHERE ticker = 'AAA'").run();
+    expect(getMentionSeries(db, "AAA").est?.t.length).toBe(3);
+  });
 });

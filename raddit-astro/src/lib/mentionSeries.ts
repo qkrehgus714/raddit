@@ -147,10 +147,19 @@ export function buildEstimate(db: DatabaseSync, ticker: string): MentionEstimate
 
 // ── 캐시: 종목별 응답. 이력은 정시에 한 번 쌓이므로 최신 ts 가 같으면 그대로 쓴다. ──
 
-const cache = new Map<string, { lastTs: number; value: MentionSeries }>();
+const cache = new Map<string, { stamp: string; value: MentionSeries }>();
 
 export function _resetMentionSeriesCache(): void {
   cache.clear();
+}
+
+/** 그 종목 백필 행의 상태·갱신 시각 — 테이블이 없으면 빈 문자열 */
+function backfillStamp(db: DatabaseSync, ticker: string): string {
+  const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mention_backfill'").get();
+  if (!has) return "";
+  const r = db.prepare("SELECT status, updated_at AS u FROM mention_backfill WHERE ticker = ?").get(ticker) as
+    { status: string; u: number | null } | undefined;
+  return r ? `${r.status}@${r.u ?? 0}` : "";
 }
 
 export function getMentionSeries(db: DatabaseSync | null, ticker: string): MentionSeries {
@@ -158,13 +167,15 @@ export function getMentionSeries(db: DatabaseSync | null, ticker: string): Menti
   if (!db) return empty(tk);
   const lastTs = Number((db.prepare("SELECT MAX(ts) AS t FROM mention_snap").get() as { t: number | null }).t ?? 0);
   if (!lastTs) return empty(tk);
+  // 백필(#199)은 정시 스냅샷과 따로 끝난다 — 그 종목 백필 행이 바뀌어도 다시 계산한다
+  const stamp = `${lastTs}:${backfillStamp(db, tk)}`;
   const hit = cache.get(tk);
-  if (hit && hit.lastTs === lastTs) {
+  if (hit && hit.stamp === stamp) {
     cache.delete(tk); cache.set(tk, hit); // 최근 사용 순서 갱신
     return hit.value;
   }
   const value = buildMentionSeries(db, tk);
-  cache.set(tk, { lastTs, value });
+  cache.set(tk, { stamp, value });
   while (cache.size > MENTION_SERIES.CACHE_TICKERS) cache.delete(cache.keys().next().value!);
   return value;
 }
