@@ -125,4 +125,16 @@ describe("fetchMentions — 페이지 경계 중복 제거", () => {
     expect(items.find(i => i.ticker === "BULL")!.rank).toBe(96);
     expect(items.find(i => i.ticker === "LAES")!.rank).toBe(97);
   });
+
+  it("뒤 페이지 쪽 순위가 앞서면 그 항목(필드 전체)으로 바꾼다", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const page = Number(url.match(/page\/(\d+)/)![1]);
+      const results = page === 1
+        ? [{ rank: 96, ticker: "BULL", mentions: 4, upvotes: 8 }]
+        : [{ rank: 90, ticker: "BULL", mentions: 5, upvotes: 11, rank_24h_ago: 150 }];
+      return Response.json({ count: 2, pages: 2, current_page: page, results });
+    }));
+    const items = await fetchMentions("all-stocks");
+    expect(items).toEqual([{ rank: 90, ticker: "BULL", mentions: 5, upvotes: 11, rank_24h_ago: 150 }]);
+  });
 });
