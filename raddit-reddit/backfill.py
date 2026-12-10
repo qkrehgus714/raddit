@@ -65,6 +65,8 @@ RAW_TRIES_422 = 2       # 원문 요청은 422 두 번이면 창을 나눈다
 RAW_MAX_ITEMS = 3000    # 원문 방식 창 하나의 건수 상한 — 넘으면 너무 흔한 단어(IT·YOU·ET)로 보고 포기
 TOO_COMMON_NOTE = "원문이 너무 흔한 단어"
 WSB_COMMENT_DAYS = 2
+RETRY_BASE_422 = 5      # 초 — 422 재시도 대기 5·10·20… (지수)
+RETRY_BASE_ERR = 10     # 초 — 네트워크·5xx 재시도 대기 10·20
 RETRY_COOLDOWN = 120    # 초 — 실패 청크를 같은 실행 안에서 다시 받기 전 쉬는 시간
 
 # 신호에서 빼는 티커(웹 signals.ts NOISE_TICKERS 와 같은 목록) — 언급이 거의 전부 다른 뜻
@@ -99,9 +101,16 @@ def berlin_offset_h(t: int) -> int:
 
 
 def label_to_utc(label: str) -> int:
-    """집계 버킷 라벨 → 실제 UTC 시각(초). 라벨은 실제보다 베를린 오프셋만큼 이르다(시험 실측)."""
+    """집계 버킷 라벨 → 실제 UTC 시각(초). 라벨 = 실제 − 그 실제 시각의 베를린 오프셋(시험 실측).
+
+    서머타임 전환 시각에는 라벨 시각의 오프셋과 실제 시각의 오프셋이 다르므로, 후보(+1h·+2h) 중
+    자기 오프셋으로 같은 라벨을 만드는 쪽을 고른다. 봄 전환(두 실제 시각이 같은 라벨)은 이른 쪽.
+    """
     t = int(datetime.fromisoformat(label.replace("Z", "+00:00")).timestamp())
-    return t + 3600 * berlin_offset_h(t)
+    for h in (1, 2):
+        if berlin_offset_h(t + 3600 * h) == h:
+            return t + 3600 * h
+    return t + 3600 * berlin_offset_h(t)  # 도달하지 않음(가을 전환에도 +1 이 맞는다) — 안전망
 
 
 def _iso(t: int) -> str:
@@ -166,6 +175,15 @@ class ChunkFailed(Exception):
     """1일 창까지 나눠도 받지 못했다 — 이 청크는 다음 실행에서 다시 받는다."""
 
 
+def _reset_seconds(raw: Optional[str], default: float = 30.0) -> float:
+    """429 의 x-ratelimit-reset(초). 숫자가 아니거나 음수·무한이면 기본값."""
+    try:
+        v = float(raw) if raw is not None else default
+    except ValueError:
+        return default
+    return v if math.isfinite(v) and v >= 0 else default
+
+
 def http_fetch(path: str, params: dict) -> list:
     url = f"{BASE_URL}/{path}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
@@ -174,7 +192,7 @@ def http_fetch(path: str, params: dict) -> list:
             body = json.loads(r.read())
     except urllib.error.HTTPError as e:
         if e.code == 429:
-            raise RateLimited(float((e.headers.get("x-ratelimit-reset") if e.headers else None) or 30))
+            raise RateLimited(_reset_seconds(e.headers.get("x-ratelimit-reset") if e.headers else None))
         if e.code == 422:
             raise Timeout422("422")
         raise ArchiveError(f"HTTP {e.code}")
@@ -220,12 +238,12 @@ class Client:
                 n422 += 1
                 if n422 >= tries_422:
                     raise
-                self.sleep(5 * n422)
+                self.sleep(RETRY_BASE_422 * 2 ** (n422 - 1))
             except ArchiveError:
                 nerr += 1
                 if nerr > 2:
                     raise
-                self.sleep(10 * nerr)
+                self.sleep(RETRY_BASE_ERR * 2 ** (nerr - 1))
 
 
 def _pieces(a: int, b: int, size: int) -> list[tuple[int, int]]:
@@ -251,21 +269,37 @@ def _with_split(fn: Callable[[int, int], dict[int, int]], a: int, b: int, min_sp
     return out
 
 
+def _agg_rows(rows: list) -> list[tuple[str, int]]:
+    """집계 응답 검사 — 행마다 created_utc 문자열과 0 이상 정수 count. 아니면 ArchiveError(0 건으로 저장하지 않음)."""
+    out = []
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("created_utc"), str):
+            raise ArchiveError(f"집계 행 형식 오류: {r!r}"[:200])
+        try:
+            n = int(r.get("count"))
+            datetime.fromisoformat(r["created_utc"].replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            raise ArchiveError(f"집계 행 형식 오류: {r!r}"[:200]) from None
+        if n < 0:
+            raise ArchiveError(f"집계 count 음수: {r!r}"[:200])
+        out.append((r["created_utc"], n))
+    return out
+
+
 def fetch_agg(c: Client, ticker: str, sub: str, kind: str, a: int, b: int) -> dict[int, int]:
     """집계 API — 실제 UTC 시각(초) → 글/댓글 수. 대소문자 무시 매칭이라 일반 단어 티커엔 쓰지 않는다."""
     def one(x: int, y: int) -> dict[int, int]:
         p = {"subreddit": sub, "aggregate": "created_utc", "frequency": "hour",
              "after": _iso(x), "before": _iso(y), ("body" if kind == "comments" else "query"): ticker}
-        rows = c.get(f"{kind}/search/aggregate", p)
-        if not any(int(r.get("count") or 0) for r in rows):
+        rows = _agg_rows(c.get(f"{kind}/search/aggregate", p))
+        if not any(n for _, n in rows):
             # 정렬된 창의 0 은 대개 진짜 0 이지만, 시험에서 0 으로 잘못 온 응답이 있었다 — 한 번 더 본다
             c.sleep(10)
-            rows = c.get(f"{kind}/search/aggregate", p)
+            rows = _agg_rows(c.get(f"{kind}/search/aggregate", p))
         out: dict[int, int] = {}
-        for r in rows:
-            n = int(r.get("count") or 0)
+        for label, n in rows:
             if n:
-                h = label_to_utc(r["created_utc"])
+                h = label_to_utc(label)
                 if x <= h < y:
                     out[h] = out.get(h, 0) + n
         return out
@@ -299,9 +333,13 @@ def fetch_raw(c: Client, ticker: str, sub: str, kind: str, a: int, b: int,
                 if text_mentions(text or "", ticker):
                     h = int(it["created_utc"]) // 3600 * 3600
                     out[h] = out.get(h, 0) + 1
-            if len(page) < c.raw_page or not fresh:
+            if len(page) < c.raw_page:
                 return out
-            after = int(page[-1]["created_utc"])  # 같은 초의 글은 id 로 중복 제거
+            nxt = int(page[-1]["created_utc"])  # 같은 초의 글은 id 로 중복 제거
+            if not fresh:
+                # 꽉 찬 페이지인데 새 글이 없거나 커서가 그대로 — 같은 초에 한 페이지 넘게 있다. 완료로 두지 않는다
+                raise ArchiveError(f"원문 커서가 {_iso(after)} 에서 진행하지 않음")
+            after = nxt
         raise TooCommon(f"{sub}/{kind} {_iso(x)}~{_iso(y)} 원문 {max_pages * c.raw_page}건 초과")
     out: dict[int, int] = {}
     for x, y in _pieces(a, b, DAY):  # 원문은 하루 창부터(오래된 WSB 댓글은 이틀 창이 거의 늘 시간 초과)
@@ -324,7 +362,8 @@ CREATE TABLE IF NOT EXISTS mention_backfill (
   n_overlap   INTEGER,
   est_from    INTEGER,                    -- 보관소 구간 시작(초)
   hist_start  INTEGER,                    -- ApeWisdom 이력 시작 날 자정(초) — 추정선은 이 전까지
-  overlap_end INTEGER,
+  overlap_end INTEGER,                    -- 보정 구간 끝
+  cal_from    INTEGER,                    -- 보정 구간 시작(이력 시작, 늦게 상위에 든 종목은 처음 잡힌 날)
   note        TEXT,
   updated_at  INTEGER
 );
@@ -350,17 +389,24 @@ class Store:
             self.con.execute("PRAGMA journal_mode = WAL")
         self.con.execute("PRAGMA busy_timeout = 60000")
         self.con.executescript(SCHEMA)
+        cols = {r["name"] for r in self.con.execute("PRAGMA table_info(mention_backfill)")}
+        if "cal_from" not in cols:  # 2026-12-10 이전에 만든 테이블
+            self.con.execute("ALTER TABLE mention_backfill ADD COLUMN cal_from INTEGER")
         self.con.commit()
 
     def hist_start(self) -> Optional[int]:
         r = self.con.execute("SELECT MIN(ts) AS t FROM mention_snap").fetchone()
         return None if r["t"] is None else int(r["t"]) // DAY * DAY
 
+    def first_snap_day(self, ticker: str) -> Optional[int]:
+        r = self.con.execute("SELECT MIN(ts) AS t FROM mention_snap WHERE ticker = ?", (ticker,)).fetchone()
+        return None if r["t"] is None else int(r["t"]) // DAY * DAY
+
     def ensure_ticker(self, ticker: str, method: str, rank: Optional[int]) -> None:
         with self.con:
             self.con.execute(
                 "INSERT INTO mention_backfill (ticker, source, method, status, rank, updated_at) VALUES (?,?,?,?,?,?) "
-                "ON CONFLICT(ticker) DO UPDATE SET rank = excluded.rank",
+                "ON CONFLICT(ticker) DO UPDATE SET rank = COALESCE(excluded.rank, mention_backfill.rank)",
                 (ticker, SOURCE, method, "pending", rank, int(time.time())))
 
     def ticker(self, ticker: str) -> Optional[dict]:
@@ -412,13 +458,34 @@ class Store:
 
 # ── 계획·실행·보정 ──
 
-def plan(est_from: int, overlap_end: int) -> list[tuple[str, str, int, int]]:
+def plan(est_from: int, overlap_end: int, hist_start: Optional[int] = None,
+         cal_from: Optional[int] = None) -> list[tuple[str, str, int, int]]:
+    """받을 창. 보정 구간이 이력 시작에서 떨어져 있으면(늦게 상위에 든 종목) 추정 구간 + 보정 구간 둘로."""
+    spans = [(est_from, overlap_end)]
+    if hist_start is not None and cal_from is not None and cal_from > hist_start:
+        spans = [(est_from, hist_start), (cal_from, overlap_end)]
     out = []
     for sub in SUBS:
         for kind in KINDS:
             days = WSB_COMMENT_DAYS if (sub, kind) == ("wallstreetbets", "comments") else WIDE_DAYS
-            out += [(sub, kind, a, b) for a, b in windows(est_from, overlap_end, days)]
+            for x, y in spans:
+                out += [(sub, kind, a, b) for a, b in windows(x, y, days)]
     return out
+
+
+def cal_window(store: Store, ticker: str, hist_start: int, now: int) -> tuple[int, int, int]:
+    """종목별 보정 구간 (받기 시작, 스냅샷 시작, 끝).
+
+    처음부터 목록에 있던 종목은 이력 시작부터 OVERLAP_DAYS. 나중에 상위에 든 종목은 처음 잡힌 날부터
+    OVERLAP_DAYS — 그 날 스냅샷은 직전 24시간 보관소 값이 없으므로 이튿날부터 비교한다.
+    """
+    fd = store.first_snap_day(ticker)
+    if fd is None or fd <= hist_start:
+        cal_from, snap_from = hist_start, hist_start
+    else:
+        cal_from, snap_from = fd, fd + DAY
+    end = min(now // DAY * DAY, cal_from + OVERLAP_DAYS * DAY)
+    return cal_from, snap_from, end
 
 
 def select_top(store: Store, n: int, days: int = 7) -> list[str]:
@@ -483,13 +550,13 @@ def _pearson(x: list[float], y: list[float]) -> float:
     return statistics.correlation(x, y)
 
 
-def calibrate(store: Store, ticker: str, hist_start: int, overlap_end: int) -> dict:
+def calibrate(store: Store, ticker: str, snap_from: int, overlap_end: int) -> dict:
     """겹침 구간 정시 스냅샷마다 ApeWisdom 24시간 언급 vs 보관소 직전 24시간 합 → 비율·상관.
 
     ApeWisdom 목록 밖이던 시각은 값이 없으므로 쓰지 않는다(0 으로 보지 않음).
     """
-    snaps = [(t, m) for t, m in store.snaps(ticker, hist_start, overlap_end)]
-    hours = store.hourly(ticker, hist_start - DAY, overlap_end)
+    snaps = [(t, m) for t, m in store.snaps(ticker, snap_from, overlap_end)]
+    hours = store.hourly(ticker, snap_from - DAY, overlap_end)
     xs, ys = [], []
     for t, m in snaps:
         xs.append(float(sum(hours.get(t - 3600 * j, 0) for j in range(1, 25))))
@@ -526,22 +593,27 @@ def run(store: Store, c: Client, top: int, now: Optional[int] = None, tickers: O
         log.warning("mention_snap 이 비어 있어 백필할 기준이 없습니다")
         return {}
     est_from = hs - EST_DAYS * DAY
-    overlap_end = min(now // DAY * DAY, hs + OVERLAP_DAYS * DAY)
-    if overlap_end <= hs:
+    if now // DAY * DAY <= hs:
         log.info("ApeWisdom 이력이 하루도 안 돼 보정할 수 없습니다 — 내일 다시")
         return {}
     picked = tickers or select_top(store, top)
     for rank, t in enumerate(picked, 1):
         store.ensure_ticker(t, initial_method(t), rank if not tickers else None)
     targets = picked if tickers else [r["ticker"] for r in store.tickers()]
-    chunks = plan(est_from, overlap_end)
     summary: dict[str, str] = {}
     for t in targets:
         if _too_common(store.ticker(t)):
             summary[t] = "excluded"
             continue
         started = time.monotonic()
-        store.update(t, est_from=est_from, hist_start=hs, overlap_end=overlap_end)
+        cal_from, snap_from, overlap_end = cal_window(store, t, hs, now)
+        if overlap_end <= cal_from:
+            store.update(t, est_from=est_from, hist_start=hs, cal_from=cal_from, overlap_end=overlap_end,
+                         status="waiting", note="보정 구간이 아직 하루도 안 됨")
+            summary[t] = "waiting"
+            continue
+        chunks = plan(est_from, overlap_end, hs, cal_from)
+        store.update(t, est_from=est_from, hist_start=hs, cal_from=cal_from, overlap_end=overlap_end)
         for _ in range(2):  # 원문 방식으로 바뀌면 한 번 더
             last = [0.0]
 
@@ -558,7 +630,7 @@ def run(store: Store, c: Client, top: int, now: Optional[int] = None, tickers: O
                 store.update(t, status="partial", note=f"실패 청크 {bad} — 다음 실행에서 다시")
                 summary[t] = "partial"
                 break
-            res = calibrate(store, t, hs, overlap_end)
+            res = calibrate(store, t, snap_from, overlap_end)
             summary[t] = res["status"]
             if res["status"] != "pending":
                 break
@@ -586,12 +658,16 @@ def _lock(path: str):
         import fcntl
     except ImportError:
         return None
+    import errno
     f = open(path + ".backfill.lock", "w")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        print("다른 백필이 이미 돌고 있습니다", file=sys.stderr)
-        sys.exit(0)
+    except OSError as e:
+        f.close()
+        if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+            print("다른 백필이 이미 돌고 있습니다", file=sys.stderr)
+            sys.exit(0)
+        raise  # 잠금을 못 거는 파일시스템 등 — systemd 에 실패로 남긴다
     return f
 
 
@@ -604,11 +680,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--status", action="store_true")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
-    store = Store(a.db)
     if a.status:
-        print_status(store)
+        print_status(Store(a.db))
         return 0
-    lock = _lock(a.db)
+    lock = _lock(a.db)  # WAL·스키마 초기화보다 먼저
+    store = Store(a.db)
     t0 = time.monotonic()
     c = Client(interval=a.interval)
     summary = run(store, c, a.top, tickers=[t.upper() for t in a.tickers] if a.tickers else None)

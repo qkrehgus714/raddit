@@ -93,7 +93,8 @@ curl 'http://localhost:8000/rpc/reddit-posts?ticker=GME'
 ```
 [하루 1번, raddit-backfill@dev.timer]
  mention_snap 최근 7일 언급 합 상위 N → mention_backfill (종목·방식·상태·비율·상관)
- 종목마다 9개 서브레딧 × 글/댓글, 이력 시작 183일 전 ~ 겹침 28일 → mention_backfill_hour (실제 UTC 정시)
+ 종목마다 9개 서브레딧 × 글/댓글, 이력 시작 183일 전 ~ 보정 구간 28일 → mention_backfill_hour (실제 UTC 정시)
+   보정 구간 = 이력 시작부터 28일. 그 뒤에 상위에 든 종목은 처음 잡힌 날부터 28일(사이 구간은 받지 않음)
  받은 창은 mention_backfill_chunk 에 기록 → 다음 실행은 건너뜀(재시작·멱등)
  겹침 구간: ApeWisdom 24시간 언급 vs 보관소 직전 24시간 합 → 비율(중앙값)·상관
    상관 ≥ 0.6 → ready(표시) · 미만 → excluded · 집계 비율 < 0.3 → 일반 단어 오탐, 원문 방식으로 다시
@@ -112,7 +113,10 @@ curl 'http://localhost:8000/rpc/reddit-posts?ticker=GME'
 비용(2026-12-10 로컬 실측, 아카이브가 붐벼 422 가 잦던 날): 일반 티커는 종목당 요청 약 900회·약 1시간
 (GME 888회·TSLA 822회 + 실패 청크 재시도 약 60회). 원문 방식(2글자·일반 단어 티커)은 하루·시간 창으로 쪼개
 받아 종목당 5시간 이상(NET: WSB 댓글만 2시간). 상위 30(일반 25 + 원문 5, 그중 IT·YOU·ET 는 너무 흔해 곧 제외)
-첫 실행 ≈ 1.5~2일 — 순위 순서라 상위 종목부터 차례로 표시된다. 그 뒤로는 새로 오른 종목과 겹침 하루치(종목당 18회)만.
+첫 실행 ≈ 1.5~2일 — 순위 순서라 상위 종목부터 차례로 표시된다. 그 뒤 하루 실행은 새로 오른 종목 전체와,
+보정 구간(28일)이 다 찰 때까지 종목마다 마지막 창 다시 받기(시작은 그대로·끝만 늘어남 — 집계 종목은 약 18회,
+원문 종목은 그 창의 일수 × 서브레딧·종류만큼)와, 남은 실패 청크뿐이다. 보정 구간이 다 찬 `ready` 종목은 0회.
+자동 실행은 한 번이라도 등록된 종목을 모두 돈다 — 순위에서 빠진 `partial` 종목도 이어서 받기 위해서다.
 저장은 종목당 수천 행(수백 KB). 메모리는 프로세스 약 30MB.
 
 | 환경변수 | 기본 | 설명 |
@@ -129,3 +133,4 @@ python backfill.py --status              # 종목별 상태·비율·상관·받
 
 서버: `deploy/aws/raddit-backfill@.service`(oneshot, Nice 10, MemoryMax 128M) + `.timer`(매일 06:30 UTC).
 유닛은 `setup.sh`가 설치하고, 이력 DB를 가진 환경(지금 dev)에서만 `systemctl enable --now raddit-backfill@dev.timer`.
+이력 수집을 prod 로 넘길 때(`deploy/aws/env.example` 의 절차)는 백필 테이블 세 개도 복사하고 타이머를 prod 로 옮긴다.
