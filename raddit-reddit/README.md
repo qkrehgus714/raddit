@@ -83,3 +83,54 @@ curl 'http://localhost:8000/rpc/reddit-posts?ticker=GME'
 
 `deploy/aws` 참고. systemd `raddit-reddit@<env>`가 `/etc/raddit/<env>.env`를 읽는다.
 수집할 환경의 env 파일에 `REDDIT_COLLECT=1`을 넣는다. DB 디렉터리 `/var/lib/raddit/<env>`는 `setup.sh`가 만든다.
+
+## 언급 6개월 백필 (`backfill.py`, #199)
+
+상세 가격 차트의 레딧 언급 선은 ApeWisdom 정시 스냅샷(`mention_snap`, 2026-12-04~)이라 그 이전이 비어 있다.
+`backfill.py`가 언급 순위 상위 N 종목의 시간별 언급을 Arctic Shift에서 받아 같은 이력 DB에 쌓고,
+웹(`mentionSeries.ts`)이 12-04 이전을 **"보관소 추정" 점선**(× 종목별 비율)으로 그린다.
+
+```
+[하루 1번, raddit-backfill@dev.timer]
+ mention_snap 최근 7일 언급 합 상위 N → mention_backfill (종목·방식·상태·비율·상관)
+ 종목마다 9개 서브레딧 × 글/댓글, 이력 시작 183일 전 ~ 보정 구간 28일 → mention_backfill_hour (실제 UTC 정시)
+   보정 구간 = 이력 시작부터 28일. 그 뒤에 상위에 든 종목은 처음 잡힌 날부터 28일(사이 구간은 받지 않음)
+ 받은 창은 mention_backfill_chunk 에 기록 → 다음 실행은 건너뜀(재시작·멱등)
+ 겹침 구간: ApeWisdom 24시간 언급 vs 보관소 직전 24시간 합 → 비율(중앙값)·상관
+   상관 ≥ 0.6 → ready(표시) · 미만 → excluded · 집계 비율 < 0.3 → 일반 단어 오탐, 원문 방식으로 다시
+```
+
+아카이브 함정(2026-12-09 시험 실측) — 코드가 처리한다:
+
+- 집계 API에 정시가 아닌 `after`를 주면 **200 OK + 모든 버킷 0**이 온다 → 창은 UTC 자정 정렬, 합계 0 은 한 번 더 확인.
+- wallstreetbets 댓글은 7일 창이 거의 늘 422 → 2일 창(실패 시 1일). 나머지는 28일 창(실패 시 7일 → 1일).
+  그래도 실패한 청크는 종목 한 바퀴 뒤 2분 쉬고 한 번 더, 또 실패하면 `partial` 로 두고 다음 날 실행에서 받는다.
+- 시간 버킷 라벨 = 실제 UTC − 베를린 오프셋(겨울 1h, 서머타임 2h) → 보정해서 저장.
+- 집계 매칭은 대소문자·`$`를 무시한다 → 일반 단어 티커(NET·ON…)는 원문을 받아 대문자 독립 토큰 또는 `$티커`만 센다.
+  오래된 WSB 댓글 원문은 `limit=100`이면 시간 초과 → 25건 페이지, 실패하면 1일 → 6시간 → 1시간 창.
+  창 하나가 3,000건을 넘으면(IT·YOU·ET) 너무 흔한 단어로 보고 그 종목은 뺀다.
+
+비용(2026-12-10 로컬 실측, 아카이브가 붐벼 422 가 잦던 날): 일반 티커는 종목당 요청 약 900회·약 1시간
+(GME 888회·TSLA 822회 + 실패 청크 재시도 약 60회). 원문 방식(2글자·일반 단어 티커)은 하루·시간 창으로 쪼개
+받아 종목당 5시간 이상(NET: WSB 댓글만 2시간). 상위 30(일반 25 + 원문 5, 그중 IT·YOU·ET 는 너무 흔해 곧 제외)
+첫 실행 ≈ 1.5~2일 — 순위 순서라 상위 종목부터 차례로 표시된다. 그 뒤 하루 실행은 새로 오른 종목 전체와,
+보정 구간(28일)이 다 찰 때까지 종목마다 마지막 창 다시 받기(시작은 그대로·끝만 늘어남 — 집계 종목은 약 18회,
+원문 종목은 그 창의 일수 × 서브레딧·종류만큼)와, 남은 실패 청크뿐이다. 보정 구간이 다 찬 `ready` 종목은 0회.
+자동 실행은 한 번이라도 등록된 종목을 모두 돈다 — 순위에서 빠진 `partial` 종목도 이어서 받기 위해서다.
+저장은 종목당 수천 행(수백 KB). 메모리는 프로세스 약 30MB.
+
+| 환경변수 | 기본 | 설명 |
+|---|---|---|
+| `RADDIT_DB_PATH` (`BACKFILL_DB_PATH`) | `./data/raddit.db` | `mention_snap`이 있는 이력 DB — 백필 테이블을 같은 파일에 만든다 |
+| `BACKFILL_TOP` | `30` | 상위 몇 종목 |
+| `BACKFILL_INTERVAL` | `2.0` | 요청 간 최소 간격(초) |
+
+```bash
+python backfill.py                       # 상위 BACKFILL_TOP 종목
+python backfill.py --tickers GME NET     # 지정 종목만(순위 갱신 없이)
+python backfill.py --status              # 종목별 상태·비율·상관·받은 청크 수
+```
+
+서버: `deploy/aws/raddit-backfill@.service`(oneshot, Nice 10, MemoryMax 128M) + `.timer`(매일 06:30 UTC).
+유닛은 `setup.sh`가 설치하고, 이력 DB를 가진 환경(지금 dev)에서만 `systemctl enable --now raddit-backfill@dev.timer`.
+이력 수집을 prod 로 넘길 때(`deploy/aws/env.example` 의 절차)는 백필 테이블 세 개도 복사하고 타이머를 prod 로 옮긴다.

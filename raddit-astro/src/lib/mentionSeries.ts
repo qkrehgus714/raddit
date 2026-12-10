@@ -12,6 +12,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { SIGNAL, baselineWindow } from "./signals";
+import { etCloseUtc } from "./mentionOverlay";
 
 export interface MentionSeries {
   ticker: string;
@@ -24,6 +25,27 @@ export interface MentionSeries {
   m: Array<number | null>;
   /** 평소(기준선), 소수 1자리 — m 이 null 이면 null */
   b: Array<number | null>;
+  /** 이력 시작 전 "보관소 추정" (#199) — 백필·보정이 끝난 종목만, 아니면 null */
+  est: MentionEstimate | null;
+}
+
+/**
+ * 보관소 추정 (#199). raddit-reddit/backfill.py 가 Arctic Shift 에서 받은 시간별 언급을
+ * 평일 장 마감(16:00 ET) 직전 24시간으로 합하고, 겹침 구간에서 구한 종목별 비율을 곱한다.
+ * ApeWisdom 굴러가는 24시간 값과 같은 축에 그리되 실측이 아니므로 점선으로 구분한다.
+ */
+export interface MentionEstimate {
+  source: string;
+  /** ApeWisdom / 보관소 — 겹침 구간 정시 스냅샷 비율의 중앙값 */
+  ratio: number;
+  /** 겹침 구간 상관 */
+  corr: number;
+  /** ApeWisdom 이력 시작(초). 추정은 이 전까지만 */
+  until: number;
+  /** 평일 장 마감 시각(초), 오름차순 */
+  t: number[];
+  /** 그 마감 직전 24시간 보관소 언급 × ratio, 소수 1자리 */
+  m: number[];
 }
 
 export const MENTION_SERIES = {
@@ -35,7 +57,7 @@ export const MENTION_SERIES = {
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
 function empty(ticker: string): MentionSeries {
-  return { ticker, K: SIGNAL.K, since: null, t: [], m: [], b: [] };
+  return { ticker, K: SIGNAL.K, since: null, t: [], m: [], b: [], est: null };
 }
 
 /** a(오름차순)에서 x 이상인 첫 인덱스 */
@@ -90,15 +112,68 @@ export function buildMentionSeries(db: DatabaseSync, ticker: string, opts: { day
     out.b.push(round1(b));
   }
   out.since = out.t[0] ?? null;
+  out.est = buildEstimate(db, tk);
   return out;
+}
+
+/**
+ * 백필 테이블이 없거나(백필 전·다른 환경) 그 종목이 보정을 통과하지 않았으면 null.
+ * 보정 행과 시간별 자료는 한 읽기 트랜잭션에서 본다 — 그 사이 백필이 원문 방식으로 바꾸며 자료를 지우면
+ * 옛 비율에 빈 시간별 자료가 섞여 0 추정선이 나온다(WAL 스냅샷은 트랜잭션의 첫 읽기에서 고정된다).
+ */
+export function buildEstimate(db: DatabaseSync, ticker: string): MentionEstimate | null {
+  let began = false;
+  try { db.exec("BEGIN"); began = true; } catch { /* 이미 트랜잭션 안 — 그 스냅샷을 쓴다 */ }
+  try {
+    return readEstimate(db, ticker);
+  } finally {
+    if (began) db.exec("COMMIT");
+  }
+}
+
+function readEstimate(db: DatabaseSync, ticker: string): MentionEstimate | null {
+  const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mention_backfill'").get();
+  if (!has) return null;
+  const row = db.prepare(
+    "SELECT source, ratio, corr, est_from AS f, hist_start AS u FROM mention_backfill " +
+    "WHERE ticker = ? AND status = 'ready' AND ratio > 0 AND est_from IS NOT NULL AND hist_start IS NOT NULL",
+  ).get(ticker) as { source: string; ratio: number; corr: number; f: number; u: number } | undefined;
+  if (!row) return null;
+  const from = Number(row.f), until = Number(row.u), ratio = Number(row.ratio);
+  const hours = new Map<number, number>();
+  for (const r of db.prepare(
+    "SELECT ts, SUM(n) AS n FROM mention_backfill_hour WHERE ticker = ? AND ts >= ? AND ts < ? GROUP BY ts",
+  ).iterate(ticker, from, until) as Iterable<{ ts: number; n: number }>) hours.set(Number(r.ts), Number(r.n));
+  const est: MentionEstimate = { source: row.source, ratio, corr: Number(row.corr), until, t: [], m: [] };
+  for (let day = Math.floor(from / 86_400) * 86_400; day < until; day += 86_400) {
+    const d = new Date(day * 1000);
+    const wd = d.getUTCDay();
+    if (wd === 0 || wd === 6) continue;
+    const close = etCloseUtc(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    if (close - 86_400 < from || close > until) continue;
+    let sum = 0;
+    for (let h = close - 86_400; h < close; h += 3600) sum += hours.get(h) ?? 0;
+    est.t.push(close);
+    est.m.push(round1(sum * ratio));
+  }
+  return est.t.length ? est : null;
 }
 
 // ── 캐시: 종목별 응답. 이력은 정시에 한 번 쌓이므로 최신 ts 가 같으면 그대로 쓴다. ──
 
-const cache = new Map<string, { lastTs: number; value: MentionSeries }>();
+const cache = new Map<string, { stamp: string; value: MentionSeries }>();
 
 export function _resetMentionSeriesCache(): void {
   cache.clear();
+}
+
+/** 그 종목 백필 행의 상태·갱신 시각 — 테이블이 없으면 빈 문자열 */
+function backfillStamp(db: DatabaseSync, ticker: string): string {
+  const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mention_backfill'").get();
+  if (!has) return "";
+  const r = db.prepare("SELECT status, updated_at AS u FROM mention_backfill WHERE ticker = ?").get(ticker) as
+    { status: string; u: number | null } | undefined;
+  return r ? `${r.status}@${r.u ?? 0}` : "";
 }
 
 export function getMentionSeries(db: DatabaseSync | null, ticker: string): MentionSeries {
@@ -106,13 +181,15 @@ export function getMentionSeries(db: DatabaseSync | null, ticker: string): Menti
   if (!db) return empty(tk);
   const lastTs = Number((db.prepare("SELECT MAX(ts) AS t FROM mention_snap").get() as { t: number | null }).t ?? 0);
   if (!lastTs) return empty(tk);
+  // 백필(#199)은 정시 스냅샷과 따로 끝난다 — 그 종목 백필 행이 바뀌어도 다시 계산한다
+  const stamp = `${lastTs}:${backfillStamp(db, tk)}`;
   const hit = cache.get(tk);
-  if (hit && hit.lastTs === lastTs) {
+  if (hit && hit.stamp === stamp) {
     cache.delete(tk); cache.set(tk, hit); // 최근 사용 순서 갱신
     return hit.value;
   }
   const value = buildMentionSeries(db, tk);
-  cache.set(tk, { lastTs, value });
+  cache.set(tk, { stamp, value });
   while (cache.size > MENTION_SERIES.CACHE_TICKERS) cache.delete(cache.keys().next().value!);
   return value;
 }

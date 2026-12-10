@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { closeDb, getDb } from "./db";
 import { saveMentionSnap } from "./history";
 import { buildMentionHistory } from "./mentionHistory";
-import { _resetMentionSeriesCache, buildMentionSeries, getMentionSeries } from "./mentionSeries";
+import { _resetMentionSeriesCache, buildEstimate, buildMentionSeries, getMentionSeries } from "./mentionSeries";
 import type { MentionItem } from "./upstream";
 
 const H = 3600, D = 86_400;
@@ -83,5 +87,86 @@ describe("getMentionSeries", () => {
     expect(getMentionSeries(db, "AAA")).toBe(a);
     saveMentionSnap(db, T0 + 2 * H, [it_("AAA", 9, 2)]);
     expect(getMentionSeries(db, "AAA").m).toEqual([6, 6, 9]);
+  });
+});
+
+// ── 보관소 추정 (#199) — raddit-reddit/backfill.py 가 만드는 테이블 ──
+const BACKFILL_DDL = `
+CREATE TABLE IF NOT EXISTS mention_backfill (ticker TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'arctic_shift',
+  method TEXT NOT NULL, status TEXT NOT NULL, rank INTEGER, ratio REAL, corr REAL, n_overlap INTEGER,
+  est_from INTEGER, hist_start INTEGER, overlap_end INTEGER, note TEXT, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS mention_backfill_hour (ticker TEXT NOT NULL, sub TEXT NOT NULL, kind TEXT NOT NULL,
+  ts INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (ticker, sub, kind, ts)) WITHOUT ROWID;`;
+
+describe("buildMentionSeries — 보관소 추정(est)", () => {
+  // 이력 시작 12-04(금) 00:00 UTC, 보관소 11-30(월) ~ 12-04
+  const HS = Date.UTC(2026, 11, 4) / 1000;
+  const FROM = Date.UTC(2026, 10, 30) / 1000;
+  const close = (d: number) => Date.UTC(2026, 11, d, 21) / 1000; // EST 16:00 ET
+
+  function seedBackfill(status: string, ratio = 0.5) {
+    const db = getDb()!;
+    saveMentionSnap(db, HS + 21 * H, [it_("AAA", 10, 8)]);
+    db.exec(BACKFILL_DDL);
+    db.prepare("INSERT INTO mention_backfill (ticker, method, status, ratio, corr, est_from, hist_start) VALUES (?,?,?,?,?,?,?)")
+      .run("AAA", "agg", status, ratio, 0.9, FROM, HS);
+    const ins = db.prepare("INSERT INTO mention_backfill_hour VALUES ('AAA', ?, 'comments', ?, ?)");
+    for (let t = FROM; t < HS; t += H) { ins.run("wallstreetbets", t, 2); ins.run("stocks", t, 1); }
+    return db;
+  }
+
+  it("백필 테이블이 없으면 est 는 null", () => {
+    const db = seed(2, () => [it_("AAA", 6, 2)]);
+    expect(buildMentionSeries(db, "AAA").est).toBeNull();
+  });
+
+  it("ready 종목: 이력 시작 전 평일 장 마감마다 직전 24시간 합 × 비율", () => {
+    const s = buildMentionSeries(seedBackfill("ready"), "AAA");
+    expect(s.est).not.toBeNull();
+    // 11-30 마감은 직전 24시간이 보관소 시작 전에 걸쳐 빠진다 → 12-01·02·03
+    expect(s.est!.t).toEqual([close(1), close(2), close(3)]);
+    expect(s.est!.m).toEqual([36, 36, 36]); // (2+1)×24 × 0.5
+    expect(s.est).toMatchObject({ source: "arctic_shift", ratio: 0.5, corr: 0.9, until: HS });
+  });
+
+  it("보정에서 빠진 종목(excluded)·대기 중은 est 를 주지 않는다", () => {
+    expect(buildMentionSeries(seedBackfill("excluded"), "AAA").est).toBeNull();
+    closeDb(); _resetMentionSeriesCache();
+    expect(buildMentionSeries(seedBackfill("waiting"), "AAA").est).toBeNull();
+  });
+
+  it("보정 행과 시간별 자료를 한 읽기 스냅샷에서 본다 — 사이에 백필이 초기화해도 0 추정선이 나오지 않는다", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "raddit-est-")), "raddit.db");
+    const a = new DatabaseSync(path);
+    a.exec("PRAGMA journal_mode = WAL");
+    a.exec(BACKFILL_DDL);
+    a.prepare("INSERT INTO mention_backfill (ticker, method, status, ratio, corr, est_from, hist_start) VALUES ('AAA','agg','ready',0.5,0.9,?,?)").run(FROM, HS);
+    const ins = a.prepare("INSERT INTO mention_backfill_hour VALUES ('AAA', 'stocks', 'comments', ?, 1)");
+    for (let t = FROM; t < HS; t += H) ins.run(t);
+    const writer = new DatabaseSync(path);
+    // 백필이 원문 방식으로 바꾸며 초기화하는 순간을 보정 행 조회와 시간별 조회 사이에 끼운다
+    const racy = new Proxy(a, {
+      get(target, key) {
+        if (key === "prepare") return (sql: string) => {
+          if (sql.includes("FROM mention_backfill_hour")) {
+            writer.exec("BEGIN; DELETE FROM mention_backfill_hour WHERE ticker='AAA'; UPDATE mention_backfill SET status='pending' WHERE ticker='AAA'; COMMIT;");
+          }
+          return target.prepare(sql);
+        };
+        const v = (target as any)[key];
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const est = buildEstimate(racy as DatabaseSync, "AAA");
+    expect(est?.m).toEqual([12, 12, 12]); // 24 × 1 × 0.5 — 초기화 전 자료 그대로
+    expect(a.prepare("SELECT status FROM mention_backfill").get()).toEqual({ status: "pending" }); // 트랜잭션은 닫혔다
+    a.close(); writer.close();
+  });
+
+  it("새 스냅샷이 없어도 백필 보정이 끝나면 캐시를 다시 계산한다", () => {
+    const db = seedBackfill("waiting");
+    expect(getMentionSeries(db, "AAA").est).toBeNull();
+    db.prepare("UPDATE mention_backfill SET status = 'ready', updated_at = 123 WHERE ticker = 'AAA'").run();
+    expect(getMentionSeries(db, "AAA").est?.t.length).toBe(3);
   });
 });

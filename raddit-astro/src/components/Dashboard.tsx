@@ -4,7 +4,7 @@ import { createSignal, createEffect, onMount, onCleanup, createMemo, Show, For }
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, createSeriesMarkers } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams, TickMarkFormatter, ISeriesMarkersPluginApi, SeriesMarker } from "lightweight-charts";
 import { computeDivergences } from "../lib/indicators";
-import { alignMentions, overlayReadable, signalDetailRange, toLineData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
+import { alignEstimate, alignMentions, overlayReadable, OVERLAY_MIN_BARS, OVERLAY_MIN_BARS_MONTH, signalDetailRange, toLineData, type MentionEstimateData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
 import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBands";
 import { extSessionLabel, fmtPrice, fmtVol, sessionTag, stageName, type PriceSession } from "../lib/format";
 import { analysisText, errText, fmtInt, intlLocale, makeT, periodLabel, themeLabel, timeAgo as timeAgoL, type Lang, type MsgKey, type T } from "../lib/i18n";
@@ -210,10 +210,14 @@ export default function Dashboard(props: { lang: Lang }) {
   /** 언급 선을 실제로 그렸는가 — 범례·차트 높이·5분봉 전환 버튼을 여기에 맞춘다 */
   const [menDrawn, setMenDrawn] = createSignal(false);
   const [menSwitch, setMenSwitch] = createSignal(false);
+  /** 보관소 추정 점선을 그렸는가 (#199) — 범례에 추정 항목을 붙인다 */
+  const [menEstDrawn, setMenEstDrawn] = createSignal(false);
   /** 서버 언급 이력 첫 시각 — 신호 탭에서 연 상세의 기본 범위를 정한다 */
   let mentionSince: number | null = null;
   /** 받은 언급 이력. err=true 는 조회 실패 — 정상적인 빈 이력("이력 없는 종목")과 구분한다 */
-  let mentionData: { ticker: string; data: MentionSeriesData & { since: number | null } | null; err: boolean; at: number } | null = null;
+  /** est: 이력 시작 전 보관소 추정 (#199) — 백필·보정을 통과한 종목만 */
+  type MentionEst = MentionEstimateData & { ratio: number; corr: number; until: number };
+  let mentionData: { ticker: string; data: MentionSeriesData & { since: number | null; est?: MentionEst | null } | null; err: boolean; at: number } | null = null;
   /** 신호 탭에서 자동으로 고른 범위인 종목 — 이력 길이를 받은 뒤 보정한다. 사용자가 범위를 누르면 비운다. */
   let autoRangeTicker: string | null = null;
   /** 열린 상세에서 언급 이력을 다시 받는 주기 — 서버 캐시(300초)와 맞춘다 */
@@ -282,6 +286,12 @@ export default function Dashboard(props: { lang: Lang }) {
   let menMSeries: ISeriesApi<"Line"> | null = null;
   let menBSeries: ISeriesApi<"Line"> | null = null;
   let menKSeries: ISeriesApi<"Line"> | null = null;
+  /** 보관소 추정 점선 (#199) */
+  let menESeries: ISeriesApi<"Line"> | null = null;
+  /** 실측 시작 경계 표시 (#199) */
+  let menMarkers: ISeriesMarkersPluginApi<any> | null = null;
+  /** 툴팁용 — 봉 시각 → 보관소 추정 값 */
+  let estByTime = new Map<number, number>();
   let dlgSeq = 0;
   let dlgTimer: ReturnType<typeof setTimeout> | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -470,6 +480,7 @@ export default function Dashboard(props: { lang: Lang }) {
     bbLowSeries?.applyOptions({ color: ink3 });
     chart.applyOptions({ leftPriceScale: { borderColor: line } });
     menMSeries?.applyOptions({ color: cssVar("--mention") });
+    menESeries?.applyOptions({ color: cssVar("--mention") });
     menBSeries?.applyOptions({ color: cssVar("--mention-b") });
     menKSeries?.applyOptions({ color: cssVar("--mention-k") });
   }
@@ -523,6 +534,9 @@ export default function Dashboard(props: { lang: Lang }) {
     menBSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-b"), lineWidth: 1, lineStyle: LineStyle.Dashed, lastValueVisible: false, ...menOpts });
     // 마지막 값 배지는 두지 않는다 — 왼쪽 축 라벨이 겹쳐 어지러웠다(#189). 값은 툴팁으로.
     menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lastValueVisible: false, ...menOpts });
+    // 보관소 추정(#199): 같은 축·같은 색, 점선 — 실측(실선)과 모양으로만 구분한다
+    menESeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lineStyle: LineStyle.Dotted, lastValueVisible: false, ...menOpts });
+    menMarkers = createSeriesMarkers(menMSeries, []);
     chart.priceScale("left").applyOptions({ scaleMargins: MEN_BAND.mention, borderColor: line });
     chart.subscribeCrosshairMove(onCrosshair);
   }
@@ -530,7 +544,8 @@ export default function Dashboard(props: { lang: Lang }) {
   function destroyChart() {
     if (chart) { chart.remove(); chart = null; }
     candleSeries = volSeries = ma20Series = ma50Series = bbUpSeries = bbLowSeries = null;
-    menMSeries = menBSeries = menKSeries = null;
+    menMSeries = menBSeries = menKSeries = menESeries = null;
+    menMarkers = null;
     divMarkers = null;
     baselineLine = null;
     sessionBands = null;
@@ -575,13 +590,16 @@ export default function Dashboard(props: { lang: Lang }) {
     sub.textContent = currentTipFmt.format(new Date((param.time as number) * 1000)) + (vd?.value ? t("chart.tipVol", { v: fmtVol(vd.value) }) : "");
     tip.append(strong, ohlc, sub);
     const mp = showMention() ? mentionByTime.get(param.time as number) : undefined;
-    if (mp) {
+    const ep = showMention() && !mp ? estByTime.get(param.time as number) : undefined;
+    if (mp || ep != null) {
       const men = document.createElement("span");
       men.className = "tip-men";
-      men.textContent = t("chart.tipMen", { m: mp.m }) + (mp.b != null ? t("chart.tipBase", { b: mp.b.toFixed(1) }) : "");
+      men.textContent = mp
+        ? t("chart.tipMen", { m: mp.m }) + (mp.b != null ? t("chart.tipBase", { b: mp.b.toFixed(1) }) : "")
+        : t("chart.tipMenEst", { m: Math.round(ep!) });
       tip.append(men);
     }
-    const lift = mp ? 82 : 64;
+    const lift = mp || ep != null ? 82 : 64;
     tip.style.left = Math.min(param.point.x + 12, wrap.clientWidth - tip.offsetWidth - 8) + "px";
     tip.style.top = (param.point.y - lift < 4 ? param.point.y + 14 : param.point.y - lift) + "px";
   }
@@ -720,9 +738,10 @@ export default function Dashboard(props: { lang: Lang }) {
   }
 
   function clearMentions() {
-    menMSeries?.setData([]); menBSeries?.setData([]); menKSeries?.setData([]);
-    mentionByTime = new Map();
-    setMenDrawn(false); setMenSwitch(false);
+    menMSeries?.setData([]); menBSeries?.setData([]); menKSeries?.setData([]); menESeries?.setData([]);
+    menMarkers?.setMarkers([]);
+    mentionByTime = new Map(); estByTime = new Map();
+    setMenDrawn(false); setMenSwitch(false); setMenEstDrawn(false);
     setLeftAxis(false);
     candleSeries?.priceScale().applyOptions({ scaleMargins: MEN_BAND.candleWithout });
   }
@@ -737,16 +756,21 @@ export default function Dashboard(props: { lang: Lang }) {
     if (!showMention()) { setMentionNote(""); return; }
     if (mine?.err) { setMentionNote(t("men.failed")); return; }
     if (!md) { setMentionNote(""); return; }
-    if (!md.t.length || md.m.every(v => v == null)) { setMentionNote(t("men.none")); return; }
+    if ((!md.t.length || md.m.every(v => v == null)) && !md.est?.t.length) { setMentionNote(t("men.none")); return; }
     if (!data?.points?.length) { setMentionNote(""); return; }
-    const pts = alignMentions(md, data.points.map((p: any) => p.t as number), data.range);
+    const barTimes = data.points.map((p: any) => p.t as number);
+    const pts = alignMentions(md, barTimes, data.range);
     const vals = pts.filter((p): p is OverlayPoint => "m" in p);
-    const since = md.since != null ? new Intl.DateTimeFormat(loc, { timeZone: KST_TZ, month: "numeric", day: "numeric" }).format(new Date(md.since * 1000)) : "";
-    if (!overlayReadable(data.range, vals.length)) {
+    // 보관소 추정 (#199): 이력 시작 전 봉 — 실측과 합쳐 10봉 기준을 본다
+    const estPts = alignEstimate(md.est, barTimes, data.range);
+    const estVals = estPts.filter((p): p is OverlayPoint => "m" in p);
+    const fmtMd = (sec: number) => new Intl.DateTimeFormat(loc, { timeZone: KST_TZ, month: "numeric", day: "numeric" }).format(new Date(sec * 1000));
+    const since = md.since != null ? fmtMd(md.since) : "";
+    if (!overlayReadable(data.range, vals.length + estVals.length)) {
       // 일·주·월·년에서 몇 봉뿐이면 선이 잡음처럼 읽힌다 — 그리지 않고 5분봉을 권한다. 이력이 쌓이면 저절로 그려진다.
       const coarse = data.range !== "min";
       setMentionNote(coarse
-        ? t("men.coarse", { since, n: vals.length })
+        ? t("men.coarse", { since: md.est?.t.length ? fmtMd(md.est.t[0]) : since, n: vals.length + estVals.length, min: data.range === "month" ? OVERLAY_MIN_BARS_MONTH : OVERLAY_MIN_BARS })
         : t("men.gap", { since }));
       setMenSwitch(coarse);
       return;
@@ -758,12 +782,24 @@ export default function Dashboard(props: { lang: Lang }) {
     menBSeries!.setData(line(p => p.b));
     menKSeries!.setData(line(p => p.k));
     mentionByTime = new Map(vals.map(p => [p.time, p]));
+    if (estVals.length && md.est) {
+      menESeries!.setData(toLineData(estPts, p => p.m).map(d => ({ ...d, time: d.time as UTCTimestamp })));
+      estByTime = new Map(estVals.map(p => [p.time, p.m]));
+      // 경계: 실측 첫 봉에 표시 — 그 왼쪽 점선은 보관소 추정
+      if (vals.length) {
+        menMarkers?.setMarkers([{ time: vals[0].time as UTCTimestamp, position: "aboveBar", shape: "arrowDown", color: cssVar("--mention"), text: t("chart.markerLive") }]);
+      }
+      setMenEstDrawn(true);
+    }
     candleSeries?.priceScale().applyOptions({ scaleMargins: MEN_BAND.candleWith });
     // 좁은 화면에선 왼쪽 축 눈금을 숨겨 캔들 폭을 지킨다 — 값은 툴팁으로
     const narrow = (chartWrapRef?.clientWidth ?? 999) < 480;
     setLeftAxis(!narrow);
     setMenDrawn(true);
-    setMentionNote(data.range === "min" ? t("men.since", { since }) : t("men.sinceClose", { since }));
+    const estNote = estVals.length && md.est
+      ? t("men.estNote", { until: fmtMd(md.est.until), ratio: md.est.ratio.toFixed(2), corr: md.est.corr.toFixed(2) })
+      : "";
+    setMentionNote((data.range === "min" ? t("men.since", { since }) : t("men.sinceClose", { since })) + estNote);
   }
 
   /** 언급 이력 조회. 같은 종목을 다시 받을 때(주기 갱신)는 받는 동안 기존 선을 그대로 둔다. */
@@ -776,7 +812,9 @@ export default function Dashboard(props: { lang: Lang }) {
       if (seq !== mentionSeq) return;
       if (!res.ok) throw new Error(d.error || res.status);
       mentionData = { ticker, data: d, err: false, at: Date.now() };
-      if (d.since != null) mentionSince = d.since;
+      // 보관소 추정이 있으면 그 시작을 이력 시작으로 본다 — 일봉에서도 선이 보인다 (#199)
+      const first = d.est?.t?.[0] ?? d.since;
+      if (first != null) mentionSince = first;
     } catch {
       if (seq !== mentionSeq) return;
       // 갱신 실패면 받아 둔 이력을 그대로 쓴다. 처음부터 실패한 경우만 오류로 표시
@@ -1496,6 +1534,9 @@ export default function Dashboard(props: { lang: Lang }) {
                 <span class="men-key"><i class="sw m"></i>{t("chart.legendM")}</span>
                 <span class="men-key"><i class="sw b"></i>{t("chart.legendB")}</span>
                 <span class="men-key"><i class="sw k"></i>{t("chart.legendK")}</span>
+              </Show>
+              <Show when={menEstDrawn()}>
+                <span class="men-key"><i class="sw e"></i>{t("chart.legendE")}</span>
               </Show>
               <Show when={mentionNote()}><span class="men-note">{mentionNote()}
                 <Show when={menSwitch()}>{" "}<button type="button" class="men-switch" onClick={() => { autoRangeTicker = null; setDlgRange("min"); loadDetail(); }}>{t("chart.to5m")}</button></Show>

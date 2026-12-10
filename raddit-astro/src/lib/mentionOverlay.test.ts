@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignMentions, overlayReadable, signalDetailRange, k3Of, toLineData, type MentionSeriesData } from "./mentionOverlay";
+import { alignEstimate, alignMentions, overlayReadable, signalDetailRange, k3Of, toLineData, type MentionSeriesData } from "./mentionOverlay";
 
 const H = 3600, D = 86_400;
 const T0 = Date.UTC(2026, 11, 4, 0, 0, 0) / 1000;
@@ -136,6 +136,10 @@ describe("overlayReadable", () => {
     expect(overlayReadable("day", 10)).toBe(true);
     expect(overlayReadable("week", 4)).toBe(false);
   });
+  it("월봉은 5봉부터 — 보관소 추정 6개월이면 월봉에도 그린다 (#199)", () => {
+    expect(overlayReadable("month", 4)).toBe(false);
+    expect(overlayReadable("month", 5)).toBe(true);
+  });
 });
 
 describe("signalDetailRange", () => {
@@ -173,5 +177,22 @@ describe("toLineData", () => {
       { time: T(0), value: 2, color: "transparent" },
       { time: T(2), value: 3 },
     ]);
+  });
+});
+
+describe("alignEstimate — 보관소 추정 (#199)", () => {
+  const OPEN = 14 * H + 30 * 60;
+  // 11-30(월) ~ 12-03(목) 장 마감, 이력 시작 12-04
+  const closes = [0, 1, 2, 3].map(k => Date.UTC(2026, 10, 30 + k, 21) / 1000);
+  const est = { t: closes, m: [10, 20, 30, 40] };
+  const bars = [0, 1, 2, 3, 4].map(k => Date.UTC(2026, 10, 30 + k) / 1000 + OPEN); // 월~금 일봉
+
+  it("일봉: 이력 시작 전 봉에만 마감 값, 평소·×3 기준은 없다", () => {
+    const pts = alignEstimate(est, bars, "day");
+    expect(pts).toEqual(bars.slice(0, 4).map((time, i) => ({ time, m: est.m[i], b: null, k: null })));
+  });
+
+  it("추정이 없으면 빈 배열", () => {
+    expect(alignEstimate(null, bars, "day")).toEqual([]);
   });
 });

@@ -55,7 +55,7 @@ function etParts(sec: number) {
 }
 
 /** ET 날짜의 16:00(장 마감) epoch 초 — EST 면 21:00 UTC, EDT 면 20:00 UTC */
-function etCloseUtc(y: number, mo: number, d: number): number {
+export function etCloseUtc(y: number, mo: number, d: number): number {
   const est = Date.UTC(y, mo - 1, d, 21) / 1000;
   return etParts(est).h === 16 ? est : est - 3600;
 }
@@ -123,10 +123,32 @@ export function alignMentions(s: MentionSeriesData, barTimes: number[], range: s
 
 /** 일·주·월·년에서 선을 그리는 최소 언급 봉 수 — 이보다 적으면 몇 점이 잡음처럼 읽힌다 (#189) */
 export const OVERLAY_MIN_BARS = 10;
+/**
+ * 월봉은 5봉부터 (#199) — 보관소 추정이 6개월이라 월봉은 많아야 6~7봉이다. 한 봉 = 한 달이라
+ * 다섯 달이면 흐름으로 읽힌다. 년봉은 1~2봉뿐이라 그대로 10봉 기준(사실상 그리지 않음).
+ */
+export const OVERLAY_MIN_BARS_MONTH = 5;
 
-/** 이 범위에서 언급 봉 n 개면 선을 그릴 만한가. 5분봉은 하루 안 시간 흐름이라 한 봉부터 그린다. */
+/**
+ * 이 범위에서 언급 봉 n 개면 선을 그릴 만한가. 5분봉은 하루 안 시간 흐름이라 한 봉부터 그린다.
+ * n 은 실측과 보관소 추정 봉을 합한 수다 — 백필된 종목은 이력이 짧아도 일봉에서 선이 보인다.
+ */
 export function overlayReadable(range: string, n: number): boolean {
-  return range === "min" ? n > 0 : n >= OVERLAY_MIN_BARS;
+  if (range === "min") return n > 0;
+  return n >= (range === "month" ? OVERLAY_MIN_BARS_MONTH : OVERLAY_MIN_BARS);
+}
+
+/** /api/mention-series 의 est 중 정렬에 쓰는 부분 (#199) */
+export interface MentionEstimateData { t: number[]; m: number[] }
+
+/**
+ * 보관소 추정을 봉 시각에 맞춘다 (#199). 추정 시각은 평일 장 마감이라 실측과 같은 규칙(alignMentions)을
+ * 그대로 쓴다 — 봉 마지막 거래일 마감 값. 평소·×3 기준은 실측 이력에서만 나오므로 null.
+ * 추정은 이력 시작 전까지라 실측 봉과 겹치지 않는다(경계 봉은 실측 쪽 마감이 더 늦어 추정이 비운다).
+ */
+export function alignEstimate(est: MentionEstimateData | null | undefined, barTimes: number[], range: string): Array<OverlayPoint | OverlayGap> {
+  if (!est?.t.length || range === "min") return [];
+  return alignMentions({ t: est.t, m: est.m, b: est.t.map(() => null), K: 0 }, barTimes, range);
 }
 
 /** 일봉에서도 언급 선이 읽힐 만큼 이력이 쌓였다고 보는 길이 */

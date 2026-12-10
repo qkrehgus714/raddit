@@ -173,6 +173,8 @@ export function getDb(loader: () => SqliteModule | null = loadSqlite): DatabaseS
     const handle = new sqlite.DatabaseSync(path);
     // 수집이 도는 동안에도 읽기가 막히지 않게. :memory: 는 WAL 을 지원하지 않는다.
     if (path !== ":memory:") handle.exec("PRAGMA journal_mode = WAL");
+    // 백필 작업(raddit-reddit/backfill.py, #199)이 같은 파일에 쓴다 — 쓰기 잠금이 겹치면 바로 실패하지 말고 기다린다
+    handle.exec("PRAGMA busy_timeout = 5000");
     handle.exec(SCHEMA);
     migrate(handle);
     db = handle;
