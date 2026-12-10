@@ -107,6 +107,25 @@ CREATE TABLE IF NOT EXISTS signal_event (
   UNIQUE (ticker, stage, detected_day)
 );
 CREATE INDEX IF NOT EXISTS idx_signal_event_at ON signal_event(detected_at);
+
+-- 방문 집계 (visits.ts). IP·쿠키는 남기지 않는다. visitor 는 그날 소금으로 만든 해시라
+-- 같은 날 안에서만 같은 사람으로 묶이고 날짜를 넘으면 이어지지 않는다.
+CREATE TABLE IF NOT EXISTS page_view (
+  id         INTEGER PRIMARY KEY,
+  ts         INTEGER NOT NULL,   -- epoch sec
+  day        TEXT    NOT NULL,   -- UTC 'YYYY-MM-DD'
+  path       TEXT    NOT NULL,
+  ref_host   TEXT,               -- 외부 리퍼러의 호스트만 (자기 사이트면 NULL)
+  utm_source TEXT,
+  visitor    TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_page_view_day ON page_view(day);
+
+-- 그날의 소금. 날이 바뀌면 지난 행을 지운다 — 지난 해시를 IP 로 되돌릴 수 없게.
+CREATE TABLE IF NOT EXISTS visit_salt (
+  day  TEXT PRIMARY KEY,
+  salt TEXT NOT NULL
+);
 `;
 
 /**
