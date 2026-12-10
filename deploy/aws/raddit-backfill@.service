@@ -1,0 +1,26 @@
+# 레딧 언급 6개월 백필 (#199) — Arctic Shift 에서 상위 종목의 시간별 언급을 받아 이력 DB 에 쌓는다.
+# 인스턴스 = 환경. 이력 DB(mention_snap)를 가진 환경 하나에서만 켠다(지금은 dev — HISTORY_COLLECT=1 인 곳).
+# 타이머(raddit-backfill@.timer)가 하루 한 번 부른다. oneshot 이라 앞 실행이 아직 돌면 겹쳐 시작하지 않는다.
+#   시작:   systemctl enable --now raddit-backfill@dev.timer   (바로 한 번: systemctl start --no-block raddit-backfill@dev)
+#   진행:   journalctl -u raddit-backfill@dev -f
+#           sudo -u raddit /opt/raddit-dev/venv/bin/python /opt/raddit-dev/reddit/backfill.py --status
+[Unit]
+Description=raddit reddit mention backfill (Arctic Shift) — %i
+After=network-online.target raddit-web@%i.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=raddit
+WorkingDirectory=/opt/raddit-%i/reddit
+# RADDIT_DB_PATH(이력 DB) · BACKFILL_TOP · BACKFILL_INTERVAL
+EnvironmentFile=/etc/raddit/%i.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/raddit-%i/venv/bin/python backfill.py
+# 첫 실행(상위 30종목)은 20시간 안팎 — 타임아웃 없이. 다음 실행부터는 새로 오른 종목·겹침 하루치만.
+TimeoutStartSec=infinity
+# 웹·레딧 수집기보다 뒤에. 메모리는 실측 수십 MB — 넘치면 백필만 죽고 다음 날 이어서 받는다(#170·#172).
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=128M
+MemorySwapMax=64M

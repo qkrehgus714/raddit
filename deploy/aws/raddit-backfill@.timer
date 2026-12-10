@@ -1,0 +1,12 @@
+# 레딧 언급 백필 (#199) — 하루 한 번(15:30 KST). 상위 목록을 새로 뽑아 새 종목만 받는다.
+[Unit]
+Description=raddit reddit mention backfill daily — %i
+
+[Timer]
+OnCalendar=*-*-* 06:30:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+Unit=raddit-backfill@%i.service
+
+[Install]
+WantedBy=timers.target
