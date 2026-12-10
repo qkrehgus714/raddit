@@ -495,11 +495,10 @@ export default function Dashboard(props: { lang: Lang }) {
     ma50Series?.applyOptions({ color: cssVar("--ma-slow") });
     bbUpSeries?.applyOptions({ color: ink3 });
     bbLowSeries?.applyOptions({ color: ink3 });
-    chart.applyOptions({ layout: { panes: { separatorColor: line } } });
     menMSeries?.applyOptions({ color: cssVar("--mention") });
     menESeries?.applyOptions({ color: cssVar("--mention") });
-    menBSeries?.applyOptions({ color: cssVar("--mention-b") });
-    menKSeries?.applyOptions({ color: cssVar("--mention-k") });
+    menBSeries?.applyOptions({ color: faint(cssVar("--mention-b")) });
+    menKSeries?.applyOptions({ color: faint(cssVar("--mention-k")) });
   }
 
   function ensureChart() {
@@ -507,7 +506,7 @@ export default function Dashboard(props: { lang: Lang }) {
     const ink3 = cssVar("--ink-3"), line = cssVar("--line"), card = cssVar("--card");
     chart = createChart(chartContainerRef, {
       autoSize: true,
-      layout: { attributionLogo: false, background: { type: ColorType.Solid, color: card }, textColor: ink3, panes: { separatorColor: line, enableResize: false } },
+      layout: { attributionLogo: false, background: { type: ColorType.Solid, color: card }, textColor: ink3 },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: { color: ink3, labelBackgroundColor: card },
@@ -522,6 +521,24 @@ export default function Dashboard(props: { lang: Lang }) {
         timeFormatter: (t: number) => currentTipFmt.format(new Date(t * 1000)),
       },
     });
+    // 레딧 언급은 이동평균선처럼 가격 칸 위에 그린다 (#217). 단위가 달라(회) 자기 오버레이 눈금("men")을 쓰고
+    // 그 눈금은 숨긴다 — 가격 눈금을 누르지 않고 차트 전체 높이를 쓴다. 캔들보다 먼저 만들어 캔들 뒤에 그린다.
+    // 시간축은 가격과 하나라 봉 칸·세로 격자·십자선이 그대로 맞는다(#215). 값은 툴팁, 선 종류는 범례로 읽는다.
+    // 언급 수는 음수가 없다 — 자동 범위 하한을 0 에 붙인다
+    const menFmt = { type: "custom" as const, formatter: (v: number) => (v < 0 ? "" : t("chart.menUnit", { n: Math.round(v) })), minMove: 0.1 };
+    const menScale = (base: () => any) => {
+      const r = base();
+      return r ? { ...r, priceRange: { minValue: 0, maxValue: Math.max(r.priceRange.maxValue, 4) } } : r;
+    };
+    const menOpts: any = { priceScaleId: MEN_SCALE, priceFormat: menFmt, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: menScale };
+    // 평소·×3 기준은 같은 눈금에 옅게 — 언급 선과 캔들을 가리지 않게
+    menKSeries = chart.addSeries(LineSeries, { color: faint(cssVar("--mention-k")), lineWidth: 1, lineStyle: LineStyle.SparseDotted, ...menOpts });
+    menBSeries = chart.addSeries(LineSeries, { color: faint(cssVar("--mention-b")), lineWidth: 1, lineStyle: LineStyle.Dashed, ...menOpts });
+    menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, ...menOpts });
+    // 보관소 추정(#199): 같은 눈금·같은 색, 점선 — 실측(실선)과 모양으로만 구분한다
+    menESeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lineStyle: LineStyle.Dotted, ...menOpts });
+    menMarkers = createSeriesMarkers(menMSeries, []);
+    chart.priceScale(MEN_SCALE).applyOptions({ scaleMargins: { top: 0.08, bottom: 0.02 } });
     const up = cssVar("--up"), down = cssVar("--down");
     candleSeries = chart.addSeries(CandlestickSeries, {
       priceFormat: { type: "custom", formatter: fmtPrice, minMove: 0.001 },
@@ -539,28 +556,6 @@ export default function Dashboard(props: { lang: Lang }) {
     ma50Series = chart.addSeries(LineSeries, { color: cssVar("--ma-slow"), lineWidth: 2, lineStyle: LineStyle.Dotted, ...lineOpts });
     bbUpSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
     bbLowSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
-    // 레딧 언급은 가격 아래 따로 칸(pane)에 그린다 (#215). 칸은 가격과 시간축 하나를 함께 써서 봉 칸·세로 격자·
-    // 십자선이 그대로 맞고, 세로축(오른쪽)·가로 격자는 언급 칸 것이라 0·평소·×3 선이 눈금과 같은 자로 읽힌다.
-    // 예전엔 가격 칸 위 띠에 왼쪽 축을 겹쳐, 가로 격자가 가격 눈금이라 평소·×3 점선이 축 라벨과 어긋나 보였다.
-    // 언급 수는 음수가 없다 — 자동 범위 하한을 0 에 붙인다
-    const menFmt = { type: "custom" as const, formatter: (v: number) => (v < 0 ? "" : t("chart.menUnit", { n: Math.round(v) })), minMove: 0.1 };
-    const menScale = (base: () => any) => {
-      const r = base();
-      return r ? { ...r, priceRange: { minValue: 0, maxValue: Math.max(r.priceRange.maxValue, 4) } } : r;
-    };
-    const menOpts: any = { priceFormat: menFmt, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: menScale };
-    menKSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-k"), lineWidth: 1, lineStyle: LineStyle.SparseDotted, lastValueVisible: false, ...menOpts }, MEN_PANE);
-    menBSeries = chart.addSeries(LineSeries, { color: cssVar("--mention-b"), lineWidth: 1, lineStyle: LineStyle.Dashed, lastValueVisible: false, ...menOpts }, MEN_PANE);
-    // 마지막 값 배지는 두지 않는다(#189). 값은 툴팁으로.
-    menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lastValueVisible: false, ...menOpts }, MEN_PANE);
-    // 보관소 추정(#199): 같은 축·같은 색, 점선 — 실측(실선)과 모양으로만 구분한다
-    menESeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lineStyle: LineStyle.Dotted, lastValueVisible: false, ...menOpts }, MEN_PANE);
-    menMarkers = createSeriesMarkers(menMSeries, []);
-    chart.priceScale("right", MEN_PANE).applyOptions({ scaleMargins: { top: 0.12, bottom: 0.04 }, borderColor: line });
-    const [pricePane, menPane] = chart.panes();
-    pricePane.setStretchFactor(MEN_STRETCH.price);
-    menPane.setStretchFactor(MEN_STRETCH.mention);
-    menPane.setVisible(false);
     chart.subscribeCrosshairMove(onCrosshair);
   }
 
@@ -743,17 +738,22 @@ export default function Dashboard(props: { lang: Lang }) {
   }
 
   // ── 레딧 언급 겹침 (#187) ──
-  /** 언급 칸 번호와 높이 비 (#215) — 가격 3 : 언급 1. 언급이 없으면 칸을 숨겨 가격이 전부 쓴다. */
-  const MEN_PANE = 1;
-  const MEN_STRETCH = { price: 3, mention: 1 };
-  const menPaneVisible = (v: boolean) => chart?.panes()[MEN_PANE]?.setVisible(v);
+  /** 언급 오버레이 눈금 id (#217) — "left"/"right" 가 아니면 숨은 오버레이 눈금이다 */
+  const MEN_SCALE = "men";
+  /** 평소·×3 기준선 색을 옅게 — #rrggbb(aa) 의 알파에 0.55 를 곱한다 */
+  const faint = (c: string) => {
+    const m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(c.trim());
+    if (!m) return c;
+    const a = (m[2] ? parseInt(m[2], 16) / 255 : 1) * 0.55;
+    const n = parseInt(m[1], 16);
+    return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a.toFixed(2)})`;
+  };
 
   function clearMentions() {
     menMSeries?.setData([]); menBSeries?.setData([]); menKSeries?.setData([]); menESeries?.setData([]);
     menMarkers?.setMarkers([]);
     mentionByTime = new Map(); estByTime = new Map();
     setMenDrawn(false); setMenSwitch(false); setMenEstDrawn(false);
-    menPaneVisible(false);
   }
 
   /** 지금 차트 봉에 언급 선을 맞춰 그린다. 봉·언급 둘 중 하나라도 없으면 비운다. */
@@ -805,7 +805,6 @@ export default function Dashboard(props: { lang: Lang }) {
       }
       setMenEstDrawn(true);
     }
-    menPaneVisible(true);
     setMenDrawn(true);
     const estNote = estVals.length && md.est
       ? t("men.estNote", { until: fmtMd(md.est.until), ratio: md.est.ratio.toFixed(2), corr: md.est.corr.toFixed(2) })
@@ -1696,7 +1695,7 @@ export default function Dashboard(props: { lang: Lang }) {
                   </span></Show>
                 </div>
               </Show>
-              <div id="chart-wrap" classList={{ dim: chartDim(), "men-on": menDrawn() }} ref={chartWrapRef}>
+              <div id="chart-wrap" classList={{ dim: chartDim() }} ref={chartWrapRef}>
                 <div class="chart-canvas" ref={chartContainerRef}></div>
                 <div class="chart-msg" hidden={!chartMsg()}>{chartMsg()}</div>
                 <div class="tip" id="chart-tip" hidden></div>
