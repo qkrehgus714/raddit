@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { closeDb, getDb } from "./db";
 import { saveMentionSnap } from "./history";
 import { buildMentionHistory } from "./mentionHistory";
-import { _resetMentionSeriesCache, buildMentionSeries, getMentionSeries } from "./mentionSeries";
+import { _resetMentionSeriesCache, buildEstimate, buildMentionSeries, getMentionSeries } from "./mentionSeries";
 import type { MentionItem } from "./upstream";
 
 const H = 3600, D = 86_400;
@@ -129,6 +133,34 @@ describe("buildMentionSeries — 보관소 추정(est)", () => {
     expect(buildMentionSeries(seedBackfill("excluded"), "AAA").est).toBeNull();
     closeDb(); _resetMentionSeriesCache();
     expect(buildMentionSeries(seedBackfill("waiting"), "AAA").est).toBeNull();
+  });
+
+  it("보정 행과 시간별 자료를 한 읽기 스냅샷에서 본다 — 사이에 백필이 초기화해도 0 추정선이 나오지 않는다", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "raddit-est-")), "raddit.db");
+    const a = new DatabaseSync(path);
+    a.exec("PRAGMA journal_mode = WAL");
+    a.exec(BACKFILL_DDL);
+    a.prepare("INSERT INTO mention_backfill (ticker, method, status, ratio, corr, est_from, hist_start) VALUES ('AAA','agg','ready',0.5,0.9,?,?)").run(FROM, HS);
+    const ins = a.prepare("INSERT INTO mention_backfill_hour VALUES ('AAA', 'stocks', 'comments', ?, 1)");
+    for (let t = FROM; t < HS; t += H) ins.run(t);
+    const writer = new DatabaseSync(path);
+    // 백필이 원문 방식으로 바꾸며 초기화하는 순간을 보정 행 조회와 시간별 조회 사이에 끼운다
+    const racy = new Proxy(a, {
+      get(target, key) {
+        if (key === "prepare") return (sql: string) => {
+          if (sql.includes("FROM mention_backfill_hour")) {
+            writer.exec("BEGIN; DELETE FROM mention_backfill_hour WHERE ticker='AAA'; UPDATE mention_backfill SET status='pending' WHERE ticker='AAA'; COMMIT;");
+          }
+          return target.prepare(sql);
+        };
+        const v = (target as any)[key];
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const est = buildEstimate(racy as DatabaseSync, "AAA");
+    expect(est?.m).toEqual([12, 12, 12]); // 24 × 1 × 0.5 — 초기화 전 자료 그대로
+    expect(a.prepare("SELECT status FROM mention_backfill").get()).toEqual({ status: "pending" }); // 트랜잭션은 닫혔다
+    a.close(); writer.close();
   });
 
   it("새 스냅샷이 없어도 백필 보정이 끝나면 캐시를 다시 계산한다", () => {

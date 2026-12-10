@@ -770,7 +770,7 @@ export default function Dashboard(props: { lang: Lang }) {
       // 일·주·월·년에서 몇 봉뿐이면 선이 잡음처럼 읽힌다 — 그리지 않고 5분봉을 권한다. 이력이 쌓이면 저절로 그려진다.
       const coarse = data.range !== "min";
       setMentionNote(coarse
-        ? t("men.coarse", { since, n: vals.length + estVals.length, min: data.range === "month" ? OVERLAY_MIN_BARS_MONTH : OVERLAY_MIN_BARS })
+        ? t("men.coarse", { since: md.est?.t.length ? fmtMd(md.est.t[0]) : since, n: vals.length + estVals.length, min: data.range === "month" ? OVERLAY_MIN_BARS_MONTH : OVERLAY_MIN_BARS })
         : t("men.gap", { since }));
       setMenSwitch(coarse);
       return;

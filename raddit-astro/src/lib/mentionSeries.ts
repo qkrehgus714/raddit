@@ -116,8 +116,22 @@ export function buildMentionSeries(db: DatabaseSync, ticker: string, opts: { day
   return out;
 }
 
-/** 백필 테이블이 없거나(백필 전·다른 환경) 그 종목이 보정을 통과하지 않았으면 null */
+/**
+ * 백필 테이블이 없거나(백필 전·다른 환경) 그 종목이 보정을 통과하지 않았으면 null.
+ * 보정 행과 시간별 자료는 한 읽기 트랜잭션에서 본다 — 그 사이 백필이 원문 방식으로 바꾸며 자료를 지우면
+ * 옛 비율에 빈 시간별 자료가 섞여 0 추정선이 나온다(WAL 스냅샷은 트랜잭션의 첫 읽기에서 고정된다).
+ */
 export function buildEstimate(db: DatabaseSync, ticker: string): MentionEstimate | null {
+  let began = false;
+  try { db.exec("BEGIN"); began = true; } catch { /* 이미 트랜잭션 안 — 그 스냅샷을 쓴다 */ }
+  try {
+    return readEstimate(db, ticker);
+  } finally {
+    if (began) db.exec("COMMIT");
+  }
+}
+
+function readEstimate(db: DatabaseSync, ticker: string): MentionEstimate | null {
   const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mention_backfill'").get();
   if (!has) return null;
   const row = db.prepare(
