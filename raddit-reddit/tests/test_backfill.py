@@ -252,6 +252,29 @@ def test_run_ticker_leaves_failed_chunk_for_next_run(db):
     assert db.done_chunks("GME") == {}
 
 
+def test_run_ticker_retries_failed_chunks_once_after_cooldown(db):
+    """시간 초과가 몰린 순간 실패한 청크는 한 바퀴 뒤에 한 번 더 받는다 — 하루를 기다리지 않게."""
+    t0 = ts("2026-12-01T00:00:00")
+    ok_reply = agg_reply({t0 + 3600: 2})
+    calls = {"n": 0}
+
+    def handler(path, params):
+        calls["n"] += 1
+        # 첫 청크(stocks/posts)는 첫 시도에서 1일 창까지 다 실패(422 x3), 그 뒤로는 성공
+        if path.startswith("posts") and calls["n"] <= 3:
+            raise bf.Timeout422()
+        return ok_reply(path, params)
+
+    slept: list[float] = []
+    c = bf.Client(fetch=FakeArchive(handler), sleep=slept.append, interval=0)
+    db.ensure_ticker("GME", method="agg", rank=1)
+    plan = [("stocks", "posts", t0, t0 + 86400), ("stocks", "comments", t0 + 86400, t0 + 2 * 86400)]
+    assert bf.run_ticker(db, c, "GME", plan) == (2, 0)
+    assert set(db.done_chunks("GME")) == {("stocks", "posts", t0), ("stocks", "comments", t0 + 86400)}
+    assert db.hourly("GME", t0, t0 + 86400) == {t0 + 3600: 2}
+    assert bf.RETRY_COOLDOWN in slept
+
+
 def _overlap(db, ticker, k, scale, noise=0):
     """ApeWisdom 스냅샷 = 보관소 24시간 합 × scale"""
     start = ts("2026-12-04T00:00:00")

@@ -65,6 +65,7 @@ RAW_TRIES_422 = 2       # 원문 요청은 422 두 번이면 창을 나눈다
 RAW_MAX_ITEMS = 3000    # 원문 방식 창 하나의 건수 상한 — 넘으면 너무 흔한 단어(IT·YOU·ET)로 보고 포기
 TOO_COMMON_NOTE = "원문이 너무 흔한 단어"
 WSB_COMMENT_DAYS = 2
+RETRY_COOLDOWN = 120    # 초 — 실패 청크를 같은 실행 안에서 다시 받기 전 쉬는 시간
 
 # 신호에서 빼는 티커(웹 signals.ts NOISE_TICKERS 와 같은 목록) — 언급이 거의 전부 다른 뜻
 NOISE_TICKERS = frozenset({"AG", "PB", "SF", "GLP", "ATS"})
@@ -446,23 +447,34 @@ def run_ticker(store: Store, c: Client, ticker: str, chunks: Iterable[tuple[str,
     fetch = fetch_raw if method == "raw" else fetch_agg
     done = store.done_chunks(ticker)
     todo = [ch for ch in chunks if done.get((ch[0], ch[1], ch[2]), -1) < ch[3]]
-    ok = bad = 0
-    for i, (sub, kind, a, b) in enumerate(todo):
-        try:
-            hours = fetch(c, ticker, sub, kind, a, b)
-        except TooCommon as e:
-            store.update(ticker, status="excluded", note=f"{TOO_COMMON_NOTE} — {e}")
-            log.warning("%s 제외: %s", ticker, e)
-            return ok, bad
-        except ChunkFailed as e:
-            bad += 1
-            log.warning("%s %s/%s 청크 실패 — 다음 실행에서 다시: %s", ticker, sub, kind, e)
-            continue
-        store.replace_hours(ticker, sub, kind, a, b, hours, mark=True)
-        ok += 1
-        if progress:
-            progress(i + 1, len(todo))
-    return ok, bad
+    ok = 0
+    # 실패한 청크는 한 바퀴 다 돈 뒤 쉬었다가 한 번 더 — 422 는 서버가 바쁜 순간에 몰려서(실측)
+    # 하루 뒤로 미루면 큰 종목(TSLA)은 며칠씩 partial 로 남는다
+    for attempt in range(2):
+        failed: list[tuple[str, str, int, int]] = []
+        if attempt:
+            if not todo:
+                break
+            log.info("%s 실패 청크 %d개 — %d초 쉬고 다시", ticker, len(todo), RETRY_COOLDOWN)
+            c.sleep(RETRY_COOLDOWN)
+        for i, (sub, kind, a, b) in enumerate(todo):
+            try:
+                hours = fetch(c, ticker, sub, kind, a, b)
+            except TooCommon as e:
+                store.update(ticker, status="excluded", note=f"{TOO_COMMON_NOTE} — {e}")
+                log.warning("%s 제외: %s", ticker, e)
+                return ok, len(failed)
+            except ChunkFailed as e:
+                failed.append((sub, kind, a, b))
+                log.warning("%s %s/%s 청크 실패%s: %s", ticker, sub, kind,
+                            " — 다음 실행에서 다시" if attempt else " — 이번 실행 끝에 한 번 더", e)
+                continue
+            store.replace_hours(ticker, sub, kind, a, b, hours, mark=True)
+            ok += 1
+            if progress:
+                progress(i + 1, len(todo))
+        todo = failed
+    return ok, len(todo)
 
 
 def _pearson(x: list[float], y: list[float]) -> float:
