@@ -1,6 +1,6 @@
 // raddit 메인 대시보드 — SolidJS 컴포넌트
 // dashboard.html 1,126줄을 컴포넌트화. 모든 기능 100% 동등.
-import { createSignal, createEffect, onMount, onCleanup, createMemo, Show, For } from "solid-js";
+import { createSignal, createEffect, createComputed, onMount, onCleanup, createMemo, Show, For, type JSX } from "solid-js";
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, createSeriesMarkers } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams, TickMarkFormatter, ISeriesMarkersPluginApi, SeriesMarker } from "lightweight-charts";
 import { computeDivergences } from "../lib/indicators";
@@ -10,6 +10,9 @@ import { extSessionLabel, fmtPrice, fmtVol, sessionTag, stageName, type PriceSes
 import { analysisText, errText, fmtInt, intlLocale, makeT, periodLabel, themeLabel, timeAgo as timeAgoL, type Lang, type MsgKey, type T } from "../lib/i18n";
 import LangToggle from "./LangToggle";
 import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
+import { flipCapture, flipPlay, roll, rollDir } from "../lib/motion";
+import { Sfx } from "../lib/sound";
+import { gaugeDeg, gaugeValue, mentionTotals, rankMove, SORT_KEYS, sortRows, type SortKey } from "../lib/hype";
 
 // ── 상수 ──
 const FALSE_POSITIVE = new Set(["EU","IQ","RR","LINK","DC","API","LOT","ALL","PR","MA","D","ES","GL","IP","CAT","MU","ON","SO","IT","GO","AN","BE"]);
@@ -29,17 +32,7 @@ const isCryptoTicker = (ticker: string) => /-USD$/.test(ticker);
 const isUSStockTicker = (ticker: string) => !isCryptoTicker(ticker) && !ticker.includes(".");
 const RANGES = ["min", "day", "week", "month", "year"] as const;
 
-const COLS = [
-  { key: "rank",     left: false },
-  { key: "ticker",   left: true },
-  { key: "price",    left: false },
-  { key: "chg",      left: false },
-  { key: "bidask",   left: false },
-  { key: "mentions", left: false },
-  { key: "upvotes",  left: false },
-  { key: "move",     left: false },
-  { key: "vol",      left: false },
-] as const;
+
 
 // ── 유틸 ──
 type Row = any;
@@ -74,19 +67,28 @@ function extChgHtml(d: Row, lang: Lang): string {
   const title = d.extPrice != null ? ` title="${label} ${fmtPrice(d.extPrice)}${note}"` : "";
   return `<span class="ext-chg ${cls}"${title}>${label} ${sign}${d.extChg.toFixed(1)}%</span>`;
 }
-function rankMove(d: Row): { cls: string; txt: string } {
-  if (!d.rank_24h_ago) return { cls: "new", txt: "NEW" };
-  const diff = d.rank_24h_ago - d.rank;
-  if (diff > 0) return { cls: "up", txt: "▲" + diff };
-  if (diff < 0) return { cls: "down", txt: "▼" + (-diff) };
-  return { cls: "flat", txt: "—" };
-}
-function sortVal(r: Row, key: string): number | string {
-  if (key === "move") return r.rank_24h_ago ? r.rank_24h_ago - r.rank : Infinity;
-  if (key === "bidask") return r.bidAskPct == null ? -Infinity : r.bidAskPct;
-  if (key === "ticker") return r.ticker;
-  const v = r[key];
-  return v == null ? -Infinity : v;
+/**
+ * 굴러가는 숫자 (#211). k 를 주면 같은 k 의 직전 값에서 굴러간다 — 새로고침으로 행이 새로 그려져도
+ * 바뀐 자리만 움직인다. flash 면 값이 오르내린 방향으로 칸을 잠깐 물들인다.
+ */
+const rollCache = new Map<string, string>();
+function Roll(p: { v: string; k?: string; class?: string; flash?: boolean }) {
+  let el!: HTMLSpanElement;
+  createEffect(() => {
+    const v = p.v, k = p.k;
+    const old = k != null ? rollCache.get(k) : undefined;
+    if (old != null && el.dataset.v == null) { el.dataset.v = old; el.textContent = old; }
+    const prev = el.dataset.v;
+    roll(el, v);
+    if (p.flash && prev != null && prev !== v) {
+      const c = el.closest("td") ?? el;
+      const cls = rollDir(prev, v) > 0 ? "fl-up" : "fl-dn";
+      c.classList.remove("fl-up", "fl-dn"); void (c as HTMLElement).offsetWidth; c.classList.add(cls);
+      setTimeout(() => c.classList.remove(cls), 700);
+    }
+    if (k != null) rollCache.set(k, v);
+  });
+  return <span class={p.class} ref={el}>{""}</span>;
 }
 
 export default function Dashboard(props: { lang: Lang }) {
@@ -118,6 +120,24 @@ export default function Dashboard(props: { lang: Lang }) {
   type ViewMode = "list" | "grid" | "signals";
   const [viewMode, setViewMode] = createSignal<ViewMode>("list");
   const switchView = (m: ViewMode) => { setViewMode(m); try { localStorage.setItem("raddit-view", m); } catch {} };
+  // 상세는 모달 대신 세 번째 탭 (#211). 열린 종목은 탭에 남아 오가며 볼 수 있다.
+  const [detailOn, setDetailOn] = createSignal(false);
+  type Tab = "rank" | "signals" | "detail";
+  const activeTab = (): Tab => (detailOn() ? "detail" : viewMode() === "signals" ? "signals" : "rank");
+  let lastRankMode: "list" | "grid" = "list";
+  const goTab = (tab: Tab) => {
+    if (tab !== activeTab()) sfx?.play("click");
+    if (tab === "detail") { if (dlgOpen()) setDetailOn(true); return; }
+    setDetailOn(false);
+    if (tab === "signals") switchView("signals");
+    else if (viewMode() === "signals") switchView(lastRankMode);
+  };
+  createEffect(() => { const m = viewMode(); if (m !== "signals") lastRankMode = m; });
+  // 효과음 (#211) — 기본 꺼짐. 클라이언트에서만 만든다.
+  let sfx: Sfx | null = null;
+  const [soundOn, setSoundOn] = createSignal(false);
+  const toggleSound = () => { if (!sfx) return; sfx.set(!sfx.on); setSoundOn(sfx.on); };
+  const [clock, setClock] = createSignal("");
 
   // 📡 신호 뷰 (#128) — 레딧 언급 급증 × 가격 단계. 기존 ⚡ 급등·🔥 Hype 탭을 합쳤다(D12).
   type Stage = "early" | "active" | "down";
@@ -434,10 +454,7 @@ export default function Dashboard(props: { lang: Lang }) {
   const sortedRows = createMemo(() => {
     const r = filteredRows();
     if (!r.length) return [];
-    return [...r].sort((a, b) => {
-      const va = sortVal(a, sortKey()), vb = sortVal(b, sortKey());
-      return ((va < vb ? -1 : va > vb ? 1 : 0) as number) * sortDir();
-    });
+    return sortRows(r, sortKey(), sortDir());
   });
 
   const maxMentions = createMemo(() => {
@@ -880,7 +897,9 @@ export default function Dashboard(props: { lang: Lang }) {
     setDlgSummary(""); setDlgIndicators([]); setDlgSignals([]);
     setBidAskPct(null);
     setDlgOpen(true);
-    document.body.classList.add("modal-open");
+    setDetailOn(true);
+    sfx?.play("click");
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "auto" });
     clearChart();
     setMentionNote("");
     loadDetail();
@@ -901,7 +920,7 @@ export default function Dashboard(props: { lang: Lang }) {
     lastChartData = null;
     hideTip();
     setDlgOpen(false);
-    document.body.classList.remove("modal-open");
+    setDetailOn(false);
   }
 
   async function loadDetail() {
@@ -1163,7 +1182,7 @@ export default function Dashboard(props: { lang: Lang }) {
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      if (dlgOpen()) closeDetail();
+      if (detailOn()) closeDetail();
       else if (clOpen()) closeChangelog();
     }
   }
@@ -1182,6 +1201,17 @@ export default function Dashboard(props: { lang: Lang }) {
       else if (saved === "alerts" || saved === "hype") switchView("signals");
     } catch {}
     load();
+    loadSignals(); // 요약 띠의 "지금 신호" 숫자
+    sfx = new Sfx();
+    setSoundOn(sfx.on);
+    const wake = () => sfx?.wake();
+    addEventListener("pointerdown", wake, { passive: true });
+    addEventListener("keydown", wake);
+    const clockFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+    const tickClock = () => setClock(clockFmt.format(new Date()));
+    tickClock();
+    const clockId = setInterval(tickClock, 1000);
+    onCleanup(() => { clearInterval(clockId); removeEventListener("pointerdown", wake); removeEventListener("keydown", wake); });
     fetch("/api/version").then(r => r.json()).then(d => { if (d.version) setVersion(`v${d.version}`); }).catch(() => {});
     fetch("/api/stars").then(r => r.json()).then(d => { if (d.stars != null) setStarCount(d.stars); }).catch(() => {});
     document.addEventListener("keydown", onKeydown);
@@ -1213,284 +1243,652 @@ export default function Dashboard(props: { lang: Lang }) {
   // range 변경 시 reload — openDetail/open 안에서만
   // W2 수정: onClick의 loadDetail과 중복을 피하기 위해 effect는 사용하지 않음
 
+  // ── 요약 숫자 띠 (#211) ──
+  const hero = createMemo(() => {
+    const r = rows();
+    const tot = mentionTotals(r);
+    const tracked = tot.tracked;
+    const gauge = gaugeValue(tot.now, tot.prev);
+    let climb: { d: number; row: Row } | null = null;
+    for (const x of r) {
+      if (!x.rank_24h_ago || x.rank == null) continue;
+      const d = x.rank_24h_ago - x.rank;
+      if (!climb || d > climb.d) climb = { d, row: x };
+    }
+    const sig = sigRows().filter(x => x.level === "strong" || x.level === "surge").length;
+    return { tracked, climb, sig, gauge, now: tot.now, prev: tot.prev };
+  });
+
+  // ── 급증 토스트 (#211): 종목이 ×3 구역에 막 들어오면 위에서 잠깐 내려온다 ──
+  const [toastTk, setToastTk] = createSignal<{ tks: string[]; id: number } | null>(null);
+  let toastT: ReturnType<typeof setTimeout> | undefined;
+  const onSurge = (tks: string[]) => {
+    if (!tks.length) return;
+    setToastTk({ tks, id: Date.now() });
+    clearTimeout(toastT);
+    toastT = setTimeout(() => setToastTk(null), 2800);
+  };
+  onCleanup(() => clearTimeout(toastT));
+  const moon = () => (
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M6 1a7 7 0 1 0 9 9A6 6 0 0 1 6 1z" /></svg>
+  );
+  /** 장외 세션 배지 — 정규장·휴장이 아니면 "가격은 참고용"을 밝힌다 */
+  const SessionBadge = (): JSX.Element => (
+    <Show when={sigSession() && sigSession() !== "regular" && sigSession() !== "closed"}>
+      <span class="ovn">{moon()}{sessionLabel(sigSession()!)}</span>
+    </Show>
+  );
+
+  // ── FLIP: 표 순서가 바뀌면 행이 새 자리로 미끄러진다 (#211) ──
+  let listRef: HTMLDivElement | undefined;
+  let flipBefore = new Map<string, number>();
+  let flipReady = false;
+  createComputed(() => { sortedRows(); viewMode(); flipBefore = flipReady ? flipCapture(listRef) : new Map(); });
+  createEffect(() => {
+    sortedRows();
+    if (!flipReady) { if (sortedRows().length) flipReady = true; return; }
+    flipPlay(listRef, flipBefore);
+  });
+  /** 첫 표시 때만 행이 차례로 들어온다 — 새로고침마다 다시 하면 FLIP 과 겹친다 */
+  const [firstRows, setFirstRows] = createSignal(true);
+  createEffect(() => { if (sortedRows().length && firstRows()) setTimeout(() => setFirstRows(false), 1200); });
+  // 새로고침으로 숫자가 바뀌면 작은 틱
+  let lastTracked = -1;
+  createEffect(() => { const v = hero().tracked; if (lastTracked >= 0 && v !== lastTracked) sfx?.play("tick"); lastTracked = v; });
+
+  const fmtSigned = (v: number) => (v > 0 ? "+" : "") + v.toFixed(1) + "%";
+
   // ── 렌더 ──
   return (
     <>
-      <header>
-        <h1><span class="live-dot" classList={{ loading: loading() }}></span>{marketVal() === "crypto" ? t("header.crypto") : t("header.stocks")}</h1>
-        <span class="ver-badge" role="button" tabindex="0"
-          onClick={openChangelog}
-          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChangelog(); } }}
-          title={t("header.changelog")}>{version()}</span>
-        <span class="meta">{snapshot()}</span>
-        <a class="gh-badge" href="https://github.com/qkrehgus714/raddit" target="_blank" rel="noopener noreferrer" title={t("header.github")}>
-          <svg class="gh-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-          <Show when={starCount() != null}><span class="gh-stars">★ {starCount()}</span></Show>
-        </a>
-        <LangToggle lang={lang} label={t("header.lang")} />
-      </header>
-
-      <div class="controls">
-        <button type="button" class="market-toggle" onClick={toggleMarket} disabled={loading()}>
-          {marketVal() === "stocks" ? t("ctl.toCrypto") : t("ctl.toStocks")}
-        </button>
-        <label>{t("ctl.subreddit")}
-          <Show when={marketVal() === "stocks"} fallback={
-            <select value={filterVal()} onChange={(e) => { setFilterVal(e.currentTarget.value); load(); }}>
-              <option value="all-crypto">{t("ctl.allCrypto")}</option>
-              <For each={Object.entries(CRYPTO_FILTER_NAMES)}>{([v, label]) => (
-                <option value={v}>{label}</option>
-              )}</For>
-            </select>
-          }>
-            <select value={filterVal()} onChange={(e) => { setFilterVal(e.currentTarget.value); load(); }}>
-              <option value="all-stocks" selected>{t("ctl.allStocks")}</option>
-              <option value="wallstreetbets">r/wallstreetbets</option>
-              <option value="pennystocks">r/pennystocks</option>
-              <option value="stocks">r/stocks</option>
-              <option value="investing">r/investing</option>
-              <option value="shortsqueeze">r/Shortsqueeze</option>
-            </select>
-          </Show>
-        </label>
-        <label>{t("ctl.priceFilter")}
-          <Show when={marketVal() === "stocks"} fallback={
-            <select value={cryptoPriceVal()} onChange={(e) => { setCryptoPriceVal(e.currentTarget.value); load(); }}>
-              <option value="0" selected>{t("ctl.noFilter")}</option>
-              <option value="1">{t("ctl.under", { p: 1 })}</option>
-              <option value="0.01">{t("ctl.under", { p: "0.01" })}</option>
-            </select>
-          }>
-            <select value={priceVal()} onChange={(e) => { setPriceVal(e.currentTarget.value); load(); }}>
-              <option value="5" selected>{t("ctl.under", { p: 5 })}</option>
-              <option value="1">{t("ctl.under", { p: 1 })}</option>
-              <option value="0">{t("ctl.noFilter")}</option>
-            </select>
-          </Show>
-        </label>
-        <label>{t("ctl.theme")}
-          <select value={themeVal()} onChange={(e) => setThemeVal(e.currentTarget.value)}>
-            <option value="all">{t("ctl.themeAll")}</option>
-            <For each={themeOptions()}>{(th) => (
-              <option value={th}>{themeLabel(lang, th)}</option>
-            )}</For>
-          </select>
-        </label>
-        <button class="refresh" id="btn-refresh" disabled={loading()} onClick={load}>{t("ctl.refresh")}</button>
-        <div class="view-toggle" role="group" aria-label={t("ctl.viewMode")}>
-          <button type="button" class={viewMode() === "list" ? "active" : ""} onClick={() => switchView("list")}>{t("ctl.list")}</button>
-          <button type="button" class={viewMode() === "grid" ? "active" : ""} onClick={() => switchView("grid")}>{t("ctl.grid")}</button>
-          <button type="button" class={viewMode() === "signals" ? "active" : ""} onClick={() => switchView("signals")}>{t("ctl.signals")}</button>
-        </div>
-        <div class="search">
-          <input
-            placeholder={t("ctl.search")}
-            autocomplete="off" spellcheck="false" aria-label={t("ctl.searchLabel")}
-            value={searchInput()}
-            onInput={onSearchInput}
-            onKeyDown={onSearchKeydown}
-          />
-          <Show when={searchDrop()}>
-            <div class="search-drop">
-              <Show when={!searchItems().length && searchEmpty()} fallback={
-                <For each={searchItems()}>{(item) => (
-                  <button type="button" onClick={() => pickSearch(item.ticker, item.name || "")}>
-                    <span class="tk">{item.ticker}</span>
-                    <span class="name">{item.name || ""}</span>
-                    <span class="exch">{item.exchange || ""}</span>
-                  </button>
-                )}</For>
+      <div class="toast" classList={{ show: !!toastTk() }} role="status" aria-live="polite">
+        <Show when={toastTk()}>{(tt) => (
+          <>
+            <b>{t("toast.title")}</b>
+            <span>{tt().tks.slice(0, 3).join(" · ")}</span>
+            <small>{t("toast.note")}</small>
+          </>
+        )}</Show>
+      </div>
+      <main class="wrap">
+        <header class="hd ent">
+          <h1 class="logo">
+            <span class="flame" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M12 2s5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 1-3s0 2 2 2c0-4 2-9 2-9z" /></svg></span>
+            <span>raddit<small>{t("hd.tag")}</small></span>
+            <span class="sr"> — {marketVal() === "crypto" ? t("header.crypto") : t("header.stocks")}</span>
+          </h1>
+          <div class="meter card" role="img" aria-label={t("hd.gaugeAria", { n: fmtInt(lang, hero().tracked) })} title={t("hd.gaugeNote")}>
+            <svg viewBox="0 0 118 66" aria-hidden="true">
+              <defs><linearGradient id="hype-g"><stop offset="0" stop-color="var(--yel)" /><stop offset=".6" stop-color="var(--org)" /><stop offset="1" stop-color="var(--pink)" /></linearGradient></defs>
+              <path d="M8 60a51 51 0 0 1 102 0" fill="none" stroke="var(--soft)" stroke-width="12" stroke-linecap="round" />
+              <path class="arc" d="M8 60a51 51 0 0 1 102 0" fill="none" stroke="url(#hype-g)" stroke-width="12" stroke-linecap="round" stroke-dasharray="160" style={{ "stroke-dashoffset": (160 * (1 - hero().gauge)).toFixed(1) }} />
+              <g class="needle" style={{ transform: `rotate(${gaugeDeg(hero().gauge).toFixed(1)}deg)` }}>
+                <line x1="59" y1="60" x2="59" y2="16" stroke="var(--ink)" stroke-width="4" stroke-linecap="round" />
+                <circle cx="59" cy="60" r="6" fill="var(--ink)" />
+              </g>
+            </svg>
+            <div class="mt">
+              <div class="lbl">{t("hero.tracked")}</div>
+              <div class="val"><Roll v={rows().length ? fmtInt(lang, hero().tracked) : "–"} /></div>
+              <div class="lbl">{t("hd.scanned", { n: scanned() ? fmtInt(lang, tiles().scanned) : "–" })}</div>
+            </div>
+          </div>
+          <div class="ctl">
+            <span class="ovb" classList={{ loading: loading() }} title={sigSession() && sigSession() !== "regular" && sigSession() !== "closed" ? sessionLabel(sigSession()!) : undefined}>
+              <Show when={sigSession() && sigSession() !== "regular" && sigSession() !== "closed"}>{moon()}<span>{sessionTag(lang, sigSession() as PriceSession)}</span><span aria-hidden="true">·</span></Show>
+              <span class="live-l">{clock()} KST</span>
+            </span>
+            <span class="ver-badge" role="button" tabindex="0"
+              onClick={openChangelog}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChangelog(); } }}
+              title={t("header.changelog")}>{version()}</span>
+            <a class="gh-badge" href="https://github.com/qkrehgus714/raddit" target="_blank" rel="noopener noreferrer" title={t("header.github")} aria-label={t("header.github")}>
+              <svg class="gh-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0016 8c0-4.42-3.58-8-8-8z" /></svg>
+              <Show when={starCount() != null}><span class="gh-stars">★ {starCount()}</span></Show>
+            </a>
+            <LangToggle lang={lang} label={t("header.lang")} />
+            <button type="button" class="snd" aria-pressed={soundOn()} aria-label={soundOn() ? t("sound.on") : t("sound.off")} onClick={toggleSound}>
+              <Show when={soundOn()} fallback={
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z" /><path d="m22 9-6 6M16 9l6 6" /></svg>
               }>
-                <div class="empty">{searchEmpty()}</div>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" /></svg>
+              </Show>
+              <span class="snd-l">{soundOn() ? t("sound.on") : t("sound.off")}</span>
+            </button>
+          </div>
+        </header>
+
+        <nav class="tabs ent" style={{ "--i": 1 }} role="tablist" aria-label={t("tab.nav")}>
+          <button type="button" role="tab" aria-selected={activeTab() === "rank"} onClick={() => goTab("rank")}>{t("tab.rank")}</button>
+          <button type="button" role="tab" aria-selected={activeTab() === "signals"} onClick={() => goTab("signals")}>
+            {t("tab.signals")}<Show when={hero().sig > 0}><span class="n" aria-label={t("tab.sigCount", { n: hero().sig })}><Roll v={String(hero().sig)} /></span></Show>
+          </button>
+          <Show when={dlgOpen() && dlgTicker()}>
+            <span class="tab-det">
+              <button type="button" role="tab" aria-selected={activeTab() === "detail"} onClick={() => goTab("detail")}>{t("tab.detail", { tk: dlgTicker() })}</button>
+              <button type="button" class="tab-x" aria-label={t("tab.closeDetail", { tk: dlgTicker() })} onClick={closeDetail}>×</button>
+            </span>
+          </Show>
+          <span class="cycle" aria-hidden="true"><i classList={{ run: loading() || (sigLoading() && viewMode() === "signals") }} /></span>
+        </nav>
+
+        {/* 요약 타일 — 게이지 밖의 숫자들 */}
+        <section class="stats ent" style={{ "--i": 2 }} aria-label={t("hero.aria")}>
+          <div class="stat">
+            <div class="k">{t("tile.topMentioned")}</div>
+            <Show when={tiles().topClean} fallback={<b>–</b>}>{(c) => <b>{c().ticker} <span class="u"><Roll v={fmtInt(lang, c().mentions)} /></span></b>}</Show>
+            <div class="s"><SessionBadge /></div>
+          </div>
+          <div class="stat">
+            <div class="k">{t("hero.signals")}</div>
+            <b><Roll v={sigRows().length || !sigLoading() ? String(hero().sig) : "–"} /></b>
+            <div class="s">{t("hero.signalsNote")}</div>
+          </div>
+          <div class="stat">
+            <div class="k">{t("hero.climb")}</div>
+            <b><Roll v={hero().climb && hero().climb!.d > 0 ? "+" + hero().climb!.d : "–"} /></b>
+            <div class="s"><Show when={hero().climb && hero().climb!.d > 0}>{t("hero.climbNote", { tk: hero().climb!.row.ticker, from: hero().climb!.row.rank_24h_ago, to: hero().climb!.row.rank })}</Show></div>
+          </div>
+          <div class="stat">
+            <div class="k">{t("tile.topMover")}</div>
+            <Show when={tiles().topMover} fallback={<b>–</b>}>
+              {(mover) => (<>
+                <b classList={{ up: mover().chg > 0, down: mover().chg < 0 }}><Roll v={fmtSigned(mover().chg)} /></b>
+                <div class="s">{mover().ticker} {mover().name || ""} · {mover().price != null ? fmtPrice(mover().price) : "-"}</div>
+              </>)}
+            </Show>
+          </div>
+          <div class="stat">
+            <div class="k">{t("tile.scanned")}</div>
+            <b><Roll v={scanned() ? String(tiles().scanned) : "–"} /></b>
+            <div class="s">{t("hero.scannedNote", { n: tiles().rowsLen })} · {tiles().maxPrice > 0 && marketVal() === "stocks" ? t("tile.under", { p: tiles().maxPrice }) : t("tile.noPriceFilter")} · {t("tile.minMentions")}</div>
+          </div>
+        </section>
+
+        {/* ── 언급 순위 ── */}
+        <section hidden={activeTab() !== "rank"} aria-label={t("tab.rank")}>
+          <div class="head">
+            <div>
+              <h2>{t("tab.rank")}</h2>
+              <p class="sub">{boardTitle()} · {snapshot()}<br />{t("rank.sub")}</p>
+            </div>
+            <span class="hint">{viewMode() === "grid" ? t("hint.grid") : t("hint.cards")}</span>
+          </div>
+          <div class="flt ent" style={{ "--i": 3 }}>
+            <label><span class="lab">{t("ctl.market")}</span>
+              <select value={marketVal()} disabled={loading()} onChange={(e) => { if (e.currentTarget.value !== marketVal()) { sfx?.play("click"); toggleMarket(); } }}>
+                <option value="stocks">{t("ctl.stocks")}</option>
+                <option value="crypto">{t("ctl.crypto")}</option>
+              </select>
+            </label>
+            <label><span class="lab">{t("ctl.subreddit")}</span>
+              <Show when={marketVal() === "stocks"} fallback={
+                <select value={filterVal()} onChange={(e) => { setFilterVal(e.currentTarget.value); load(); }}>
+                  <option value="all-crypto">{t("ctl.allCrypto")}</option>
+                  <For each={Object.entries(CRYPTO_FILTER_NAMES)}>{([v, label]) => (
+                    <option value={v}>{label}</option>
+                  )}</For>
+                </select>
+              }>
+                <select value={filterVal()} onChange={(e) => { setFilterVal(e.currentTarget.value); load(); }}>
+                  <option value="all-stocks" selected>{t("ctl.allStocks")}</option>
+                  <option value="wallstreetbets">r/wallstreetbets</option>
+                  <option value="pennystocks">r/pennystocks</option>
+                  <option value="stocks">r/stocks</option>
+                  <option value="investing">r/investing</option>
+                  <option value="shortsqueeze">r/Shortsqueeze</option>
+                </select>
+              </Show>
+            </label>
+            <label><span class="lab">{t("ctl.priceFilter")}</span>
+              <Show when={marketVal() === "stocks"} fallback={
+                <select value={cryptoPriceVal()} onChange={(e) => { setCryptoPriceVal(e.currentTarget.value); load(); }}>
+                  <option value="0" selected>{t("ctl.noFilter")}</option>
+                  <option value="1">{t("ctl.under", { p: 1 })}</option>
+                  <option value="0.01">{t("ctl.under", { p: "0.01" })}</option>
+                </select>
+              }>
+                <select value={priceVal()} onChange={(e) => { setPriceVal(e.currentTarget.value); load(); }}>
+                  <option value="5" selected>{t("ctl.under", { p: 5 })}</option>
+                  <option value="1">{t("ctl.under", { p: 1 })}</option>
+                  <option value="0">{t("ctl.noFilter")}</option>
+                </select>
+              </Show>
+            </label>
+            <label><span class="lab">{t("ctl.theme")}</span>
+              <select value={themeVal()} onChange={(e) => setThemeVal(e.currentTarget.value)}>
+                <option value="all">{t("ctl.themeAll")}</option>
+                <For each={themeOptions()}>{(th) => (
+                  <option value={th}>{themeLabel(lang, th)}</option>
+                )}</For>
+              </select>
+            </label>
+            <label class="sortc"><span class="lab">{t("sort.label")}</span>
+              <span class="sortrow">
+                <select value={sortKey()} onChange={(e) => { sfx?.play("click"); setSortKey(e.currentTarget.value); setSortDir(e.currentTarget.value === "ticker" || e.currentTarget.value === "rank" ? 1 : -1); }}>
+                  <For each={SORT_KEYS}>{(k) => <option value={k}>{t(`col.${k}`)}</option>}</For>
+                </select>
+                <button type="button" class="dir" aria-label={sortDir() === -1 ? t("sort.desc") : t("sort.asc")} title={sortDir() === -1 ? t("sort.desc") : t("sort.asc")}
+                  onClick={() => { sfx?.play("click"); setSortDir(-sortDir()); }}>{sortDir() === -1 ? "↓" : "↑"}</button>
+              </span>
+            </label>
+            <div class="search">
+              <input
+                placeholder={t("ctl.search")}
+                autocomplete="off" spellcheck={false} aria-label={t("ctl.searchLabel")}
+                value={searchInput()}
+                onInput={onSearchInput}
+                onKeyDown={onSearchKeydown}
+              />
+              <Show when={searchDrop()}>
+                <div class="search-drop">
+                  <Show when={!searchItems().length && searchEmpty()} fallback={
+                    <For each={searchItems()}>{(item) => (
+                      <button type="button" onClick={() => pickSearch(item.ticker, item.name || "")}>
+                        <span class="tk">{item.ticker}</span>
+                        <span class="name">{item.name || ""}</span>
+                        <span class="exch">{item.exchange || ""}</span>
+                      </button>
+                    )}</For>
+                  }>
+                    <div class="empty">{searchEmpty()}</div>
+                  </Show>
+                </div>
               </Show>
             </div>
-          </Show>
-        </div>
-        <span class="status" classList={{ error: statusError() }}>{status()}</span>
-      </div>
+            <button type="button" class="btn refresh" id="btn-refresh" disabled={loading()} onClick={() => { sfx?.play("click"); load(); }}>{t("ctl.refresh")}</button>
+            <div class="seg" role="group" aria-label={t("ctl.viewMode")}>
+              <button type="button" aria-pressed={viewMode() === "list"} onClick={() => { sfx?.play("click"); switchView("list"); }}>{t("ctl.list")}</button>
+              <button type="button" aria-pressed={viewMode() === "grid"} onClick={() => { sfx?.play("click"); switchView("grid"); }}>{t("ctl.grid")}</button>
+            </div>
+            <span class="status" classList={{ error: statusError() }} role="status">{status()}</span>
+          </div>
 
-      {/* 타일 — 목록·스크리너용 숫자라 신호 탭에서는 숨긴다 (#174) */}
-      <Show when={viewMode() !== "signals"}>
-      <div class="tiles">
-        <div class="tile">
-          <div class="label">{t("tile.scanned")}</div>
-          <div class="value">{tiles().scanned}<small>{t("tile.unitTickers")}</small></div>
-          <div class="note">{t("tile.minMentions")}</div>
-        </div>
-        <div class="tile">
-          <div class="label">{t("tile.passed")}</div>
-          <div class="value">{tiles().rowsLen}<small>{t("tile.unitStocks")}</small></div>
-          <div class="note">{tiles().maxPrice > 0 ? t("tile.under", { p: tiles().maxPrice }) : t("tile.noPriceFilter")}</div>
-        </div>
-        <div class="tile">
-          <div class="label">{t("tile.topMover")}</div>
-          <Show when={tiles().topMover} fallback={<div class="value">-</div>}>
-            {(mover) => (
-              <>
-                <div class="value" classList={{ up: mover().chg >= 0 }}>
-                  <span class="ticker-mono">{mover().ticker}</span> {mover().chg >= 0 ? "+" : ""}{mover().chg.toFixed(1)}%
+          <Show when={viewMode() === "list"}>
+            {/* 열 머리 — 넓은 화면에서만. 누르면 그 열로 정렬(정렬 컨트롤과 같은 상태) */}
+            <div class="lbh">
+              <For each={[["rank"], ["ticker"], ["mentions", "move"], ["price", "chg"], ["upvotes", "bidask", "vol"]] as SortKey[][]}>{(keys) => (
+                <div>
+                  <For each={keys}>{(k, i) => (<>
+                    <Show when={i() > 0}><span aria-hidden="true"> · </span></Show>
+                    <button type="button" class="hs" classList={{ on: sortKey() === k }}
+                      aria-pressed={sortKey() === k} onClick={() => { sfx?.play("click"); toggleSort(k); }}>
+                      {t(`col.${k}`)}<span class="arrow">{sortKey() === k ? (sortDir() === -1 ? "▾" : "▴") : ""}</span>
+                    </button>
+                  </>)}</For>
                 </div>
-                <div class="note">{mover().name || ""} · ${mover().price.toFixed(2)}</div>
-              </>
-            )}
-          </Show>
-        </div>
-        <div class="tile">
-          <div class="label">{t("tile.topMentioned")}</div>
-          <Show when={tiles().topClean} fallback={<div class="value">-</div>}>
-            {(clean) => (
-              <>
-                <div class="value"><span class="ticker-mono">{clean().ticker}</span> {clean().mentions}<small>{t("tile.unitTimes")}</small></div>
-                <div class="note">{clean().name || ""}</div>
-              </>
-            )}
-          </Show>
-        </div>
-      </div>
-
-      </Show>
-
-      {/* 랭킹 테이블 */}
-      <div class="board">
-        <div class="board-head">
-          <h2>{boardTitle()}</h2>
-          <span class="hint">{viewMode() === "list" ? t("hint.list")
-            : viewMode() === "grid" ? t("hint.grid")
-            : t("hint.signals")}</span>
-        </div>
-        <Show when={viewMode() === "list"}>
-        <div class="scroller">
-          <table class="list-table">
-            <thead><tr>
-              <For each={COLS}>{(c) => (
-                <th class={c.left ? "left" : ""}
-                  tabindex="0"
-                  role="columnheader"
-                  aria-sort={sortKey() === c.key ? (sortDir() === -1 ? "descending" : "ascending") : "none"}
-                  onClick={() => toggleSort(c.key)}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSort(c.key); } }}
-                >{t(`col.${c.key}`)}<span class="arrow">{sortKey() === c.key ? (sortDir() === -1 ? "▾" : "▴") : ""}</span></th>
               )}</For>
-            </tr></thead>
-            <tbody>
+            </div>
+            <div class="rows" role="list" ref={listRef} classList={{ first: firstRows() }}>
               <Show when={sortedRows().length} fallback={
-                <tr><td class="empty" colspan={COLS.length}>{t("list.empty")}</td></tr>
+                <div class="empty">{loading() ? t("common.loading") : t("list.empty")}</div>
               }>
                 <For each={sortedRows()}>{(d: Row) => {
                   const mv = rankMove(d);
                   const delta = d.mentions_24h_ago != null
                     ? (d.mentions - d.mentions_24h_ago >= 0 ? "+" : "") + (d.mentions - d.mentions_24h_ago)
                     : t("list.newDelta");
-                  const mm = maxMentions();
-                  const chgHtml = (d.chg != null
-                    ? `<span class="pill ${d.chg > 0 ? "up" : d.chg < 0 ? "down" : "flat"}">${(d.chg > 0 ? "+" : "") + d.chg.toFixed(1)}%</span>`
-                    : "-") + extChgHtml(d, lang);
+                  const ext = extChgHtml(d, lang);
+                  const k = `${marketVal()}:${d.ticker}`;
+                  const thin = (d.bidAskTotal ?? 0) < 100;
                   return (
-                    <tr data-ticker={d.ticker} tabindex="0"
+                    <div class="lb" role="listitem" data-ticker={d.ticker} data-k={d.ticker} tabindex="0"
+                      aria-label={`${d.ticker} ${d.name || ""}`}
                       onClick={() => openDetail(d.ticker)}
                       onKeyDown={(e) => { if (e.key === "Enter") openDetail(d.ticker); }}
                     >
-                      <td class="dim">{d.rank}</td>
-                      <td class="left"><span class="tk">{d.ticker}</span><br /><span class="name">{d.name || ""}</span></td>
-                      <td>{d.price != null ? "$" + d.price.toFixed(2) : "-"}</td>
-                      <td innerHTML={chgHtml}></td>
-                      <td>{d.bidAskPct != null ? (
-                        <div class="bidask-cell" classList={{ thin: (d.bidAskTotal ?? 0) < 100 }} title={(d.bidAskTotal ?? 0) < 100 ? t("list.bidaskThin") : t("list.bidaskTitle", { buy: d.bidAskPct!.toFixed(0), sell: (100 - d.bidAskPct!).toFixed(0) })}>
-                          <div class="bidask-bar"><div class="bidask-buy" style={{ width: `${d.bidAskPct}%` }}></div></div>
-                          <span class="bidask-num">{d.bidAskPct.toFixed(0)}</span>
+                      <div class="medal" classList={{ g1: d.rank === 1, g2: d.rank === 2, g3: d.rank === 3 }} title={t("col.rank")}><Roll v={String(d.rank)} k={k + ":r"} /></div>
+                      <div class="who">
+                        <b>{d.ticker}</b><span class="nm">{d.name || ""}</span>
+                        <div class="chips">
+                          <For each={(d.themes ?? []) as string[]}>{(th) => <span class="chip">{themeLabel(lang, th)}</span>}</For>
+                          <Show when={ext}><span innerHTML={ext} /></Show>
                         </div>
-                      ) : "-"}</td>
-                      <td>
-                        <div class="mention-cell">
-                          <span class="mdelta">{delta}</span>
-                          <div class="mbar-track"><div class="mbar" style={{ width: `${(d.mentions / mm * 100).toFixed(0)}%` }}></div></div>
-                          <span class="mnum">{d.mentions}</span>
+                      </div>
+                      <div class="hype">
+                        <div class="hbar"><i style={{ "--w": `${Math.max(2, d.mentions / maxMentions() * 100).toFixed(1)}%` }} /></div>
+                        <div class="hm">
+                          <span data-cell><b><Roll v={String(d.mentions)} k={k + ":m"} flash /></b></span>
+                          <span>{t("col.mentions")}</span>
+                          <span class="mdelta" title={t("list.deltaTitle")}>{delta}</span>
+                          <span class={`dchip ${mv.cls}`} title={t("col.move")}>{mv.txt}</span>
                         </div>
-                      </td>
-                      <td class="dim">{d.upvotes}</td>
-                      <td><span class={`pill ${mv.cls === "new" ? "new" : "mv"}`}>{mv.txt}</span></td>
-                      <td class="dim">{fmtVol(d.vol)}</td>
-                    </tr>
+                      </div>
+                      <div class="px">
+                        <span data-cell><b>{d.price != null ? <>$<Roll v={d.price.toFixed(2)} k={k + ":p"} flash /></> : "-"}</b></span>
+                        <Show when={d.chg != null} fallback={<span class="pill flat">-</span>}>
+                          <span class={`pill ${d.chg > 0 ? "up" : d.chg < 0 ? "down" : "flat"}`}>{(d.chg > 0 ? "+" : "") + d.chg.toFixed(1)}%</span>
+                        </Show>
+                      </div>
+                      <div class="more">
+                        <div>{t("col.upvotes")}<b>{fmtInt(lang, d.upvotes ?? 0)}</b></div>
+                        <div classList={{ thin }} title={d.bidAskPct == null ? "" : thin ? t("list.bidaskThin") : t("list.bidaskTitle", { buy: d.bidAskPct.toFixed(0), sell: (100 - d.bidAskPct).toFixed(0) })}>
+                          {d.bidAskPct != null ? t("card.buy", { v: d.bidAskPct.toFixed(0) }) : t("col.bidask")}
+                          <Show when={d.bidAskPct != null} fallback={<b>-</b>}><span class="buy" style={{ "--b": `${d.bidAskPct}%` }} /></Show>
+                        </div>
+                        <div>{t("col.vol")}<b>{fmtVol(d.vol)}</b></div>
+                      </div>
+                    </div>
                   );
                 }}</For>
               </Show>
-            </tbody>
-          </table>
-        </div>
-        </Show>
-        <Show when={viewMode() === "grid"}>
-          <div class="screener-grid">
-            <For each={sortedRows().slice(0, 60)}>{(d: Row) => {
-              const mv = rankMove(d);
-              const up = (d.chg ?? 0) >= 0;
-              return (
-                <div class="srt-card" role="button" tabindex={0}
-                  onClick={() => openDetail(d.ticker)}
-                  onKeyDown={(e) => { if (e.key === "Enter") openDetail(d.ticker); }}
-                >
-                  <div class="srt-head">
-                    <span class="srt-tk">{d.ticker}</span>
-                    <span class="srt-name">{d.name || ""}</span>
-                    <span class={`srt-chg ${up ? "up" : "down"}`}>{d.price != null ? fmtPrice(d.price) : "-"} {d.chg != null ? (up ? "+" : "") + d.chg.toFixed(1) + "%" : ""}</span>
+            </div>
+          </Show>
+          <Show when={viewMode() === "grid"}>
+            <div class="screener-grid">
+              <For each={sortedRows().slice(0, 60)}>{(d: Row) => {
+                const mv = rankMove(d);
+                const up = (d.chg ?? 0) >= 0;
+                return (
+                  <div class="srt-card" role="button" tabindex={0}
+                    onClick={() => openDetail(d.ticker)}
+                    onKeyDown={(e) => { if (e.key === "Enter") openDetail(d.ticker); }}
+                  >
+                    <div class="srt-head">
+                      <span class="srt-tk">{d.ticker}</span>
+                      <span class="srt-name">{d.name || ""}</span>
+                      <span class={`srt-chg ${up ? "up" : "down"}`}>{d.price != null ? fmtPrice(d.price) : "-"} {d.chg != null ? (up ? "+" : "") + d.chg.toFixed(1) + "%" : ""}</span>
+                    </div>
+                    <div class="mini-chart" ref={(el: HTMLDivElement) => mountMiniChart(el, d.ticker)}></div>
+                    <div class="srt-foot">
+                      <span>{t("grid.mentions", { n: d.mentions ?? 0 })}</span>
+                      <span>{t("grid.rank", { n: d.rank ?? "-" })} <span class={`pill ${mv.cls}`}>{mv.txt}</span></span>
+                      <span>{t("grid.bidask", { v: d.bidAskPct != null ? d.bidAskPct.toFixed(0) + "%" : "-" })}</span>
+                    </div>
                   </div>
-                  <div class="mini-chart" ref={(el: HTMLDivElement) => mountMiniChart(el, d.ticker)}></div>
-                  <div class="srt-foot">
-                    <span>{t("grid.mentions", { n: d.mentions ?? 0 })}</span>
-                    <span>{t("grid.rank", { n: d.rank ?? "-" })} <span class={`pill ${mv.cls}`}>{mv.txt}</span></span>
-                    <span>{t("grid.bidask", { v: d.bidAskPct != null ? d.bidAskPct.toFixed(0) + "%" : "-" })}</span>
-                  </div>
-                </div>
-              );
-            }}</For>
+                );
+              }}</For>
+            </div>
+          </Show>
+        </section>
+
+        {/* ── 신호 ── */}
+        <section hidden={activeTab() !== "signals"} aria-label={t("tab.signals")}>
+          <div class="head">
+            <div>
+              <h2>{t("board.signals")}</h2>
+              <p class="sub">{t("sig.note")}
+                {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{sessionLabel(sigSession()!)}</span></> : null}</p>
+            </div>
+            <span class="hint">{t("hint.signals")}</span>
           </div>
-        </Show>
-        <Show when={viewMode() === "signals"}>
-          <Show when={marketVal() === "stocks"} fallback={
-            <div class="scroller"><table><tbody><tr><td class="empty">{t("sig.stocksOnly")}</td></tr></tbody></table></div>
-          }>
-          <div class="sig-wrap">
-            <p class="sig-note">{t("sig.note")}
-              {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{sessionLabel(sigSession()!)}</span></> : null}</p>
-            <SignalMap lang={lang} signals={sigRows} onOpen={openFromMap}
-              sigNote={() => (sigErr() ? t("sig.queryFailed") : sigLoading() && !sigRows().length ? t("sig.loading") : "")} />
+          <Show when={marketVal() === "stocks"} fallback={<p class="post-empty">{t("sig.stocksOnly")}</p>}>
+            <Show when={viewMode() === "signals"}>
+              <SignalMap lang={lang} signals={sigRows} onOpen={openFromMap} badge={SessionBadge} sfx={{ play: (n) => sfx?.play(n) }} onSurge={onSurge}
+                sigNote={() => (sigErr() ? t("sig.queryFailed") : sigLoading() && !sigRows().length ? t("sig.loading") : "")} />
+            </Show>
 
             <div class="sig-unrel">
-              <button type="button" class="sig-unrel-btn" aria-expanded={unrelOpen()} onClick={() => setUnrelOpen(!unrelOpen())}
+              <button type="button" class="btn sig-unrel-btn" aria-expanded={unrelOpen()} onClick={() => setUnrelOpen(!unrelOpen())}
                 title={t("sig.unrelTitle")}>
                 {unrelOpen() ? "▾" : "▸"} {t("sig.unrel")} <span class="cnt">{sigUnrelated().length}</span>
               </button>
               <Show when={unrelOpen()}>
-              <div class="scroller">
-              <table class="sig-table">
-                <thead><tr>
-                  <th class="left">{t("sig.col.stock")}</th><th>{t("sig.col.price")}</th><th>{t("sig.col.p1")}</th><th>{t("sig.col.p5")}</th><th>{t("sig.col.mentions")}</th><th>{t("sig.col.source")}</th><th>{t("sig.col.short")}</th>
-                </tr></thead>
-                <tbody>
-                  <Show when={sigUnrelated().length} fallback={
-                    <tr><td class="empty" colspan="7">{sigErr() || (sigLoading() ? t("common.loading") : t("sig.unrelEmpty"))}</td></tr>
-                  }>
-                    <For each={sigUnrelated()}>{(u) => (
-                      <tr tabindex="0" onClick={() => openDetail(u.ticker, u.name ?? undefined)}
-                        onKeyDown={(e) => { if (e.key === "Enter") openDetail(u.ticker, u.name ?? undefined); }}>
-                        <td class="left"><span class="tk">{u.ticker}</span><br /><span class="name">{u.name || ""}</span></td>
-                        <td><PriceCell price={u.price} session={u.price_session} /></td>
-                        <td><span class={pctClass(u.p1)} title={p1Title(u.market_state, u.p1_overnight)}>{fmtPct(u.p1)}</span><OvernightTag on={u.p1_overnight} /></td>
-                        <td><span class={pctClass(u.p5)}>{fmtPct(u.p5)}</span></td>
-                        <td class="dim">{u.mentions}</td>
-                        <td class="dim">{u.source === "screener" ? t("sig.src.screener") : t("sig.src.watch")}</td>
-                        <td>{u.short_vol_pct != null ? <span class="dim">{u.short_vol_pct.toFixed(0)}%</span> : <span class="dim">-</span>}</td>
-                      </tr>
-                    )}</For>
-                  </Show>
-                </tbody>
-              </table>
-              </div>
+                <div class="tbl-x">
+                  <table class="sig-table">
+                    <thead><tr>
+                      <th class="left">{t("sig.col.stock")}</th><th>{t("sig.col.price")}</th><th>{t("sig.col.p1")}</th><th>{t("sig.col.p5")}</th><th>{t("sig.col.mentions")}</th><th>{t("sig.col.source")}</th><th>{t("sig.col.short")}</th>
+                    </tr></thead>
+                    <tbody>
+                      <Show when={sigUnrelated().length} fallback={
+                        <tr><td class="empty" colspan="7">{sigErr() || (sigLoading() ? t("common.loading") : t("sig.unrelEmpty"))}</td></tr>
+                      }>
+                        <For each={sigUnrelated()}>{(u) => (
+                          <tr tabindex="0" onClick={() => openDetail(u.ticker, u.name ?? undefined)}
+                            onKeyDown={(e) => { if (e.key === "Enter") openDetail(u.ticker, u.name ?? undefined); }}>
+                            <td class="left"><span class="tk">{u.ticker}</span><br /><span class="name">{u.name || ""}</span></td>
+                            <td class="numc"><PriceCell price={u.price} session={u.price_session} /></td>
+                            <td><span class={pctClass(u.p1)} title={p1Title(u.market_state, u.p1_overnight)}>{fmtPct(u.p1)}</span><OvernightTag on={u.p1_overnight} /></td>
+                            <td><span class={pctClass(u.p5)}>{fmtPct(u.p5)}</span></td>
+                            <td class="dim">{u.mentions}</td>
+                            <td class="dim">{u.source === "screener" ? t("sig.src.screener") : t("sig.src.watch")}</td>
+                            <td>{u.short_vol_pct != null ? <span class="dim">{u.short_vol_pct.toFixed(0)}%</span> : <span class="dim">-</span>}</td>
+                          </tr>
+                        )}</For>
+                      </Show>
+                    </tbody>
+                  </table>
+                </div>
               </Show>
             </div>
-          </div>
           </Show>
-        </Show>
-      </div>
+        </section>
+
+        {/* ── 상세 (모달 대신 탭, #211) ── */}
+        <section hidden={activeTab() !== "detail"} aria-labelledby="dlg-ticker-text">
+          <div class="dtop">
+            <button type="button" class="btn" onClick={() => goTab(viewMode() === "signals" ? "signals" : "rank")}>{t("dlg.back")}</button>
+            <span class="sp" />
+            <button type="button" class="btn dlg-close" aria-label={t("common.close")} onClick={closeDetail}>✕</button>
+          </div>
+          <div class="dhead">
+            <div>
+              <div><span class="tk" id="dlg-ticker-text">{dlgTicker()}</span><span class="nm">{dlgName()}</span></div>
+              <div class="big"><Roll v={dlgPrice() || "–"} /></div>
+            </div>
+            <div class="dmeta">
+              <div class="dlg-price">
+                <span innerHTML={dlgChgHtml()}></span>
+                <Show when={dlgExtPrice()}><span class="ext" title={t("dlg.extTitle")}>{dlgExtPrice()}</span></Show>
+              </div>
+              <p class="meta">{dlgRedditInfo()}</p>
+            </div>
+          </div>
+          <div class="dgrid">
+            <div class="chartcard">
+              <div class="mh">
+                <h3 class="h3">{t("dlg.chartTitle")}</h3>
+                <span class="sp" />
+                <div class="rng" role="group">
+                  <For each={RANGES}>{(v) => (
+                    <button type="button" class={dlgRange() === v ? "active" : ""} aria-pressed={dlgRange() === v} onClick={() => { autoRangeTicker = null; setDlgRange(v); loadDetail(); }}>{t(`range.${v}`)}</button>
+                  )}</For>
+                </div>
+                <button type="button" class={"div-toggle" + (showDiv() ? " active" : "")} aria-pressed={showDiv()} onClick={() => { setShowDiv((v) => !v); if (lastChartData) drawChart(lastChartData); }}>{t("chart.divergence")}</button>
+                <button type="button" class={"div-toggle" + (showMention() ? " active" : "")} aria-pressed={showMention()} onClick={() => { setShowMention((v) => !v); drawMentions(); }}>{t("chart.mentions")}</button>
+              </div>
+              <Show when={showMention()}>
+                <div class="men-legend">
+                  <Show when={menDrawn()}>
+                    <span class="men-key"><i class="sw m"></i>{t("chart.legendM")}</span>
+                    <span class="men-key"><i class="sw b"></i>{t("chart.legendB")}</span>
+                    <span class="men-key"><i class="sw k"></i>{t("chart.legendK")}</span>
+                  </Show>
+                  <Show when={menEstDrawn()}>
+                    <span class="men-key"><i class="sw e"></i>{t("chart.legendE")}</span>
+                  </Show>
+                  <Show when={mentionNote()}><span class="men-note">{mentionNote()}
+                    <Show when={menSwitch()}>{" "}<button type="button" class="men-switch" onClick={() => { autoRangeTicker = null; setDlgRange("min"); loadDetail(); }}>{t("chart.to5m")}</button></Show>
+                  </span></Show>
+                </div>
+              </Show>
+              <div id="chart-wrap" classList={{ dim: chartDim(), "men-on": menDrawn() }} ref={chartWrapRef}>
+                <div class="chart-canvas" ref={chartContainerRef}></div>
+                <div class="chart-msg" hidden={!chartMsg()}>{chartMsg()}</div>
+                <div class="tip" id="chart-tip" hidden></div>
+              </div>
+              <div class="chart-meta">{chartMeta()}</div>
+              <Show when={bidAskPct() != null}>
+                <div class="dlg-bidask">
+                  <div class="bidask-bar"><div class="bidask-buy" style={{ width: `${bidAskPct()}%` }}></div></div>
+                  <div class="bidask-label">{t("bidask.label", { buy: bidAskPct()!.toFixed(0), sell: (100 - bidAskPct()!).toFixed(0) })}</div>
+                </div>
+              </Show>
+              <div class="dlg-status">{dlgStatus()}</div>
+            </div>
+            <div class="side">
+              <h3>{t("dlg.redditNow")}</h3>
+              <Show when={rows().find(r => r.ticker === dlgTicker())} fallback={<p class="kv-text">{dlgRedditInfo()}</p>}>
+                {(r) => (
+                  <div class="kv">
+                    <div>{t("dlg.kvMentions")}<b>{fmtInt(lang, r().mentions)}</b></div>
+                    <div>{t("col.upvotes")}<b>{fmtInt(lang, r().upvotes ?? 0)}</b></div>
+                    <div>{t("col.rank")}<b>#{r().rank}</b></div>
+                    <div>{t("col.move")}<b>{rankMove(r()).txt}</b></div>
+                  </div>
+                )}
+              </Show>
+              <h3>{t("ta.title")}</h3>
+              <p class="dlg-summary">{dlgSummary()}</p>
+              <div class="kv">
+                <For each={dlgIndicators()}>{([label, value]) => (
+                  <div>{label}<b>{value}</b></div>
+                )}</For>
+              </div>
+              <ul class="sig-list">
+                <For each={dlgSignals()}>{(s) => (
+                  <li>
+                    <span class={`pill ${s.tone === "up" ? "up" : s.tone === "down" ? "down" : "flat"}`}>{s.label}</span>
+                    <span>{s.text}</span>
+                  </li>
+                )}</For>
+              </ul>
+            </div>
+          </div>
+
+          <div class="dsecs">
+            <Show when={isUSStockTicker(dlgTicker())}>
+              <div class="dsec wide">
+                <h3>{t("ins.title")} <span class="dlg-note">{t("ins.note")}</span></h3>
+                <Show when={insiderLoading()}><p class="dlg-status">{t("ins.loading")}</p></Show>
+                <Show when={!insiderLoading() && insiderD()}>
+                  <Show when={insiderD()!.activity || insiderD()!.transactions.length}
+                    fallback={<p class="dlg-status">{insiderD()!.error ? t("ins.failed") : t("ins.none")}</p>}>
+                    <div class="isum">
+                      <div>{t("ins.net")}<b>{insiderD()!.activity?.net_shares != null
+                        ? (insiderD()!.activity!.net_shares! > 0 ? "+" : "") + t("ins.shares", { n: fmtInt(lang, insiderD()!.activity!.net_shares!) }) : "-"}</b></div>
+                      <div>{t("ins.netPct")}<b>{insiderD()!.activity?.net_pct_shares != null
+                        ? `${insiderD()!.activity!.net_pct_shares! > 0 ? "+" : ""}${insiderD()!.activity!.net_pct_shares!.toFixed(2)}%` : "-"}</b></div>
+                      <div>{t("ins.counts")}<b>{insiderD()!.activity?.buy_count != null || insiderD()!.activity?.sell_count != null
+                        ? `${insiderD()!.activity?.buy_count ?? "-"} / ${insiderD()!.activity?.sell_count ?? "-"}` : "-"}</b></div>
+                    </div>
+                    <ul class="post-list">
+                      <Show when={insiderD()!.transactions.length} fallback={<li class="post-empty">{t("ins.noTx")}</li>}>
+                        <For each={insiderD()!.transactions}>{(tx) => (
+                          <li>
+                            <span class="st-body">{tx.filer_name || t("ins.anon")}{tx.relation ? ` · ${tx.relation}` : ""}</span>
+                            <span class="post-meta">{[t(INSIDER_KINDS.has(tx.kind) ? `ins.kind.${tx.kind}` : "ins.kind.other"), tx.shares != null ? t("ins.shares", { n: fmtInt(lang, tx.shares) }) : null, tx.value ? fmtM(tx.value) : null, ymdUTC(tx.date)].filter(Boolean).join(" · ")}</span>
+                          </li>
+                        )}</For>
+                      </Show>
+                    </ul>
+                    <p class="dlg-note" style={{ margin: "6px 0 0" }}>{t("ins.footnote")}</p>
+                  </Show>
+                </Show>
+              </div>
+            </Show>
+            <Show when={!isCryptoTicker(dlgTicker())}>
+              <div class="dsec">
+                <h3>{t("short.title")} <span class="dlg-note">{t("short.note")}</span></h3>
+                <Show when={shortLoading()}><p class="dlg-status">{t("short.loading")}</p></Show>
+                <Show when={!shortLoading() && shortD()}>
+                  <Show when={shortD()!.interest || shortD()!.daily}
+                    fallback={<p class="dlg-status">{t("short.failed")}</p>}>
+                    <div class="kv">
+                      <div>{t("short.float")}{siAsOf() ? t("short.asOf", { d: siAsOf()! }) : ""}<b>{shortD()!.interest?.short_pct_float != null
+                        ? `${shortD()!.interest!.short_pct_float!.toFixed(1)}%${siTrend()}` : "-"}</b></div>
+                      <div>{t("short.out")}<b>{shortD()!.interest?.short_pct_out != null
+                        ? `${shortD()!.interest!.short_pct_out!.toFixed(1)}%` : "-"}</b></div>
+                      <div>{t("short.days")}<b>{shortD()!.interest?.short_ratio != null
+                        ? t("short.daysV", { v: shortD()!.interest!.short_ratio!.toFixed(1) }) : "-"}</b></div>
+                      <div>{t("short.daily")}{shortD()!.daily ? ` (${finraMMDD(shortD()!.daily!.date)})` : ""}<b>{shortD()!.daily ? `${shortD()!.daily!.short_vol_pct.toFixed(1)}%` : "-"}</b></div>
+                    </div>
+                  </Show>
+                </Show>
+              </div>
+            </Show>
+            <Show when={stEnabled() && (stSent() || stEmpty())}>
+              <div class="dsec">
+                <Show when={stSent()} fallback={<p class="dlg-status">{stEmpty()}</p>}>
+                  <h3>{t("st.title")} <Show when={stSent()!.tagged > 0}><span class="sent-note">{t("st.split", { bull: stSent()!.bullish_pct!.toFixed(0), bear: (100 - stSent()!.bullish_pct!).toFixed(0), n: stSent()!.tagged })}</span></Show></h3>
+                  <Show when={(stSent()!.tagged ?? 0) > 0}>
+                    <div class="sent-bar"><div class="sent-bull" style={{ width: `${stSent()!.bullish_pct}%` }}></div></div>
+                  </Show>
+                  <Show when={stSent()!.messages.length} fallback={<p class="dlg-status">{t("st.noMessages")}</p>}>
+                    <ul class="post-list">
+                      <For each={stSent()!.messages}>{(m) => (
+                        <li>
+                          <span class="st-body">{m.body}</span>
+                          <span class="post-meta">{["@" + m.username, timeAgo(m.ts), m.sentiment === "Bullish" ? t("st.bullish") : m.sentiment === "Bearish" ? t("st.bearish") : null].filter(Boolean).join(" · ")}</span>
+                        </li>
+                      )}</For>
+                    </ul>
+                  </Show>
+                </Show>
+              </div>
+            </Show>
+            <div class="dsec">
+              <h3>{t("posts.reddit")}</h3>
+              <ul class="post-list">
+                <Show when={redditPosts().length} fallback={<li class="post-empty">{redditEmpty()}</li>}>
+                  <For each={redditPosts()}>{(p) => (
+                    <li>
+                      <a href={p.url || "#"} target="_blank" rel="noopener noreferrer">{p.title || t("common.noTitle")}</a>
+                      <span class="post-meta">{["r/" + (p.subreddit || "").replace(/^r\//, ""), timeAgo(p.ts)].filter(Boolean).join(" · ")}</span>
+                    </li>
+                  )}</For>
+                </Show>
+              </ul>
+            </div>
+            <div class="dsec">
+              <h3>{t("posts.news")}</h3>
+              <ul class="post-list">
+                <Show when={newsPosts().length} fallback={<li class="post-empty">{newsEmpty()}</li>}>
+                  <For each={newsPosts()}>{(p) => (
+                    <li>
+                      <a href={p.url || "#"} target="_blank" rel="noopener noreferrer">{p.title || t("common.noTitle")}</a>
+                      <span class="post-meta">{[p.publisher, timeAgo(p.ts || null)].filter(Boolean).join(" · ")}</span>
+                    </li>
+                  )}</For>
+                </Show>
+              </ul>
+            </div>
+            <Show when={!isCryptoTicker(dlgTicker())}>
+              <div class="dsec wide">
+                <Show when={fundLoading()}><p class="dlg-status">{t("fund.loading")}</p></Show>
+                <Show when={fundError()}><p class="dlg-status">{fundError()}</p></Show>
+                <Show when={!fundLoading()}>
+                  <Show when={fund()?.cik} fallback={<p class="dlg-status">{t("fund.noSec")}</p>}>
+                    <h3>{t("fund.title")} <Show when={fund()?.financials?.as_of}><span class="dlg-note">{t("fund.asOf", { d: fund()!.financials!.as_of })}</span></Show></h3>
+                    <Show when={fund()?.financials} fallback={<p class="dlg-status">{t("fund.none")}</p>}>
+                      <div class="kv">
+                        <div>{t("fund.revenue")}<Show when={fund()!.financials!.periods?.revenues}><span class="dlg-note"> ({periodLabel(lang, fund()!.financials!.periods!.revenues)})</span></Show><b>{fmtM(fund()!.financials!.revenues_ttm)}</b></div>
+                        <div>{t("fund.netIncome")}<Show when={fund()!.financials!.periods?.net_income}><span class="dlg-note"> ({periodLabel(lang, fund()!.financials!.periods!.net_income)})</span></Show><b>{fmtM(fund()!.financials!.net_income_ttm)}</b></div>
+                        <div>{t("fund.assets")}<b>{fmtM(fund()!.financials!.total_assets)}</b></div>
+                        <div>EPS<b>{fund()!.financials!.eps != null ? "$" + fund()!.financials!.eps.toFixed(2) : "-"}</b></div>
+                        <div>{t("fund.cash")}<b>{fmtM(fund()!.financials!.cash)}</b></div>
+                        <div>{t("fund.opcf")}<Show when={fund()!.financials!.periods?.operating_cf}><span class="dlg-note"> ({periodLabel(lang, fund()!.financials!.periods!.operating_cf)})</span></Show><b>{fmtM(fund()!.financials!.operating_cf_ttm)}</b></div>
+                      </div>
+                    </Show>
+                    <h3>{t("fund.filings")}</h3>
+                    <Show when={(fund()?.filings.length ?? 0) > 0} fallback={<p class="dlg-status">{t("fund.noFilings")}</p>}>
+                      <ul class="post-list">
+                        <For each={fund()!.filings}>{(f) => (
+                          <li>
+                            <a href={f.url} target="_blank" rel="noopener noreferrer">{f.form}{f.docDesc ? " · " + f.docDesc : ""}</a>
+                            <span class="post-meta">{f.date}</span>
+                          </li>
+                        )}</For>
+                      </ul>
+                    </Show>
+                  </Show>
+                </Show>
+              </div>
+            </Show>
+          </div>
+          <p class="disclaimer">{t("ta.disclaimer")}</p>
+        </section>
+
+        {/* 푸터 */}
+        <footer>
+          <h3>{t("footer.title")}</h3>
+          <ul>
+            <li>{t("footer.li1")}</li>
+            <li>{t("footer.li2")}</li>
+          </ul>
+          <p class="disclaimer"><b class="hypeb">{t("footer.hype")}</b> {t("footer.disclaimer")}</p>
+        </footer>
+      </main>
 
       {/* Changelog 오버레이 */}
       <div class="cl-overlay" classList={{ open: clOpen() }} onClick={(e) => { if (e.target === e.currentTarget) closeChangelog(); }}>
@@ -1502,223 +1900,6 @@ export default function Dashboard(props: { lang: Lang }) {
           <div class="cl-body" innerHTML={clHtml()} />
         </div>
       </div>
-
-      {/* 상세 모달 */}
-      <div class="overlay" classList={{ open: dlgOpen() }} onClick={(e) => { if (e.target === e.currentTarget) closeDetail(); }}>
-        <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-ticker-text">
-          <div class="dlg-head">
-            <div>
-              <div class="dlg-title">
-                <span class="tk" id="dlg-ticker-text">{dlgTicker()}</span>
-                <span class="name">{dlgName()}</span>
-              </div>
-              <div class="dlg-price">
-                <span class="now">{dlgPrice()}</span>
-                <span innerHTML={dlgChgHtml()}></span>
-                <Show when={dlgExtPrice()}><span class="ext" title={t("dlg.extTitle")}>{dlgExtPrice()}</span></Show>
-              </div>
-              <div class="meta">{dlgRedditInfo()}</div>
-            </div>
-            <button class="dlg-close" aria-label={t("common.close")} onClick={closeDetail}>✕</button>
-          </div>
-          <div class="range-tabs">
-            <For each={RANGES}>{(v) => (
-              <button class={dlgRange() === v ? "active" : ""} onClick={() => { autoRangeTicker = null; setDlgRange(v); loadDetail(); }}>{t(`range.${v}`)}</button>
-            )}</For>
-            <button class={"div-toggle" + (showDiv() ? " active" : "")} onClick={() => { setShowDiv((v) => !v); if (lastChartData) drawChart(lastChartData); }}>{t("chart.divergence")}</button>
-            <button class={"div-toggle" + (showMention() ? " active" : "")} aria-pressed={showMention()} onClick={() => { setShowMention((v) => !v); drawMentions(); }}>{t("chart.mentions")}</button>
-          </div>
-          <Show when={showMention()}>
-            <div class="men-legend">
-              <Show when={menDrawn()}>
-                <span class="men-key"><i class="sw m"></i>{t("chart.legendM")}</span>
-                <span class="men-key"><i class="sw b"></i>{t("chart.legendB")}</span>
-                <span class="men-key"><i class="sw k"></i>{t("chart.legendK")}</span>
-              </Show>
-              <Show when={menEstDrawn()}>
-                <span class="men-key"><i class="sw e"></i>{t("chart.legendE")}</span>
-              </Show>
-              <Show when={mentionNote()}><span class="men-note">{mentionNote()}
-                <Show when={menSwitch()}>{" "}<button type="button" class="men-switch" onClick={() => { autoRangeTicker = null; setDlgRange("min"); loadDetail(); }}>{t("chart.to5m")}</button></Show>
-              </span></Show>
-            </div>
-          </Show>
-          <div id="chart-wrap" classList={{ dim: chartDim(), "men-on": menDrawn() }} ref={chartWrapRef}>
-            <div class="chart-canvas" ref={chartContainerRef}></div>
-            <div class="chart-msg" hidden={!chartMsg()}>{chartMsg()}</div>
-            <div class="tip" id="chart-tip" hidden></div>
-          </div>
-          <div class="chart-meta">{chartMeta()}</div>
-          <Show when={bidAskPct() != null}>
-            <div class="dlg-bidask">
-              <div class="bidask-bar"><div class="bidask-buy" style={{ width: `${bidAskPct()}%` }}></div></div>
-              <div class="bidask-label">{t("bidask.label", { buy: bidAskPct()!.toFixed(0), sell: (100 - bidAskPct()!).toFixed(0) })}</div>
-            </div>
-          </Show>
-          <Show when={stEnabled() && stSent()} fallback={<Show when={stEnabled() && stEmpty()}><p class="dlg-status">{stEmpty()}</p></Show>}>
-            <h3 class="dlg-sub">{t("st.title")} <Show when={stSent()!.tagged > 0}><span class="sent-note">{t("st.split", { bull: stSent()!.bullish_pct!.toFixed(0), bear: (100 - stSent()!.bullish_pct!).toFixed(0), n: stSent()!.tagged })}</span></Show></h3>
-            <Show when={(stSent()!.tagged ?? 0) > 0}>
-              <div class="sent-bar"><div class="sent-bull" style={{ width: `${stSent()!.bullish_pct}%` }}></div></div>
-            </Show>
-            <Show when={stSent()!.messages.length} fallback={<p class="dlg-status">{t("st.noMessages")}</p>}>
-              <ul class="post-list">
-                <For each={stSent()!.messages}>{(m) => (
-                  <li>
-                    <span class="st-body">{m.body}</span>
-                    <span class="post-meta">{["@" + m.username, timeAgo(m.ts), m.sentiment === "Bullish" ? t("st.bullish") : m.sentiment === "Bearish" ? t("st.bearish") : null].filter(Boolean).join(" · ")}</span>
-                  </li>
-                )}</For>
-              </ul>
-            </Show>
-          </Show>
-          <div class="dlg-status">{dlgStatus()}</div>
-          <h3 class="dlg-sub">{t("ta.title")}</h3>
-          <p class="dlg-summary">{dlgSummary()}</p>
-          <div class="ind-grid">
-            <For each={dlgIndicators()}>{([label, value]) => (
-              <div class="ind"><div class="label">{label}</div><div class="value">{value}</div></div>
-            )}</For>
-          </div>
-          <ul class="sig-list">
-            <For each={dlgSignals()}>{(s) => (
-              <li>
-                <span class={`pill ${s.tone === "up" ? "up" : s.tone === "down" ? "down" : "flat"}`}>{s.label}</span>
-                <span>{s.text}</span>
-              </li>
-            )}</For>
-          </ul>
-          <Show when={!isCryptoTicker(dlgTicker())}>
-          <h3 class="dlg-sub">{t("short.title")} <span class="dlg-note">{t("short.note")}</span></h3>
-          <Show when={shortLoading()}><p class="dlg-status">{t("short.loading")}</p></Show>
-          <Show when={!shortLoading() && shortD()}>
-            <Show when={shortD()!.interest || shortD()!.daily}
-              fallback={<p class="dlg-status">{t("short.failed")}</p>}>
-              <div class="ind-grid">
-                <div class="ind">
-                  <div class="label">{t("short.float")}{siAsOf() ? t("short.asOf", { d: siAsOf()! }) : ""}</div>
-                  <div class="value">{shortD()!.interest?.short_pct_float != null
-                    ? `${shortD()!.interest!.short_pct_float!.toFixed(1)}%${siTrend()}` : "-"}</div>
-                </div>
-                <div class="ind">
-                  <div class="label">{t("short.out")}</div>
-                  <div class="value">{shortD()!.interest?.short_pct_out != null
-                    ? `${shortD()!.interest!.short_pct_out!.toFixed(1)}%` : "-"}</div>
-                </div>
-                <div class="ind">
-                  <div class="label">{t("short.days")}</div>
-                  <div class="value">{shortD()!.interest?.short_ratio != null
-                    ? t("short.daysV", { v: shortD()!.interest!.short_ratio!.toFixed(1) }) : "-"}</div>
-                </div>
-                <div class="ind">
-                  <div class="label">{t("short.daily")}{shortD()!.daily ? ` (${finraMMDD(shortD()!.daily!.date)})` : ""}</div>
-                  <div class="value">{shortD()!.daily ? `${shortD()!.daily!.short_vol_pct.toFixed(1)}%` : "-"}</div>
-                </div>
-              </div>
-            </Show>
-          </Show>
-          </Show>
-          <Show when={isUSStockTicker(dlgTicker())}>
-          <h3 class="dlg-sub">{t("ins.title")} <span class="dlg-note">{t("ins.note")}</span></h3>
-          <Show when={insiderLoading()}><p class="dlg-status">{t("ins.loading")}</p></Show>
-          <Show when={!insiderLoading() && insiderD()}>
-            <Show when={insiderD()!.activity || insiderD()!.transactions.length}
-              fallback={<p class="dlg-status">{insiderD()!.error ? t("ins.failed") : t("ins.none")}</p>}>
-              <div class="ind-grid">
-                <div class="ind">
-                  <div class="label">{t("ins.net")}</div>
-                  <div class="value">{insiderD()!.activity?.net_shares != null
-                    ? (insiderD()!.activity!.net_shares! > 0 ? "+" : "") + t("ins.shares", { n: fmtInt(lang, insiderD()!.activity!.net_shares!) }) : "-"}</div>
-                </div>
-                <div class="ind">
-                  <div class="label">{t("ins.netPct")}</div>
-                  <div class="value">{insiderD()!.activity?.net_pct_shares != null
-                    ? `${insiderD()!.activity!.net_pct_shares! > 0 ? "+" : ""}${insiderD()!.activity!.net_pct_shares!.toFixed(2)}%` : "-"}</div>
-                </div>
-                <div class="ind">
-                  <div class="label">{t("ins.counts")}</div>
-                  <div class="value">{insiderD()!.activity?.buy_count != null || insiderD()!.activity?.sell_count != null
-                    ? `${insiderD()!.activity?.buy_count ?? "-"} / ${insiderD()!.activity?.sell_count ?? "-"}` : "-"}</div>
-                </div>
-              </div>
-              <ul class="post-list">
-                <Show when={insiderD()!.transactions.length} fallback={<li class="post-empty">{t("ins.noTx")}</li>}>
-                  <For each={insiderD()!.transactions}>{(tx) => (
-                    <li>
-                      <span class="st-body">{tx.filer_name || t("ins.anon")}{tx.relation ? ` · ${tx.relation}` : ""}</span>
-                      <span class="post-meta">{[t(INSIDER_KINDS.has(tx.kind) ? `ins.kind.${tx.kind}` : "ins.kind.other"), tx.shares != null ? t("ins.shares", { n: fmtInt(lang, tx.shares) }) : null, tx.value ? fmtM(tx.value) : null, ymdUTC(tx.date)].filter(Boolean).join(" · ")}</span>
-                    </li>
-                  )}</For>
-                </Show>
-              </ul>
-              <p class="dlg-note" style={{ margin: "6px 0 0" }}>{t("ins.footnote")}</p>
-            </Show>
-          </Show>
-          </Show>
-          <h3 class="dlg-sub">{t("posts.reddit")}</h3>
-          <ul class="post-list">
-            <Show when={redditPosts().length} fallback={<li class="post-empty">{redditEmpty()}</li>}>
-              <For each={redditPosts()}>{(p) => (
-                <li>
-                  <a href={p.url || "#"} target="_blank" rel="noopener noreferrer">{p.title || t("common.noTitle")}</a>
-                  <span class="post-meta">{["r/" + (p.subreddit || "").replace(/^r\//, ""), timeAgo(p.ts)].filter(Boolean).join(" · ")}</span>
-                </li>
-              )}</For>
-            </Show>
-          </ul>
-          <h3 class="dlg-sub">{t("posts.news")}</h3>
-          <ul class="post-list">
-            <Show when={newsPosts().length} fallback={<li class="post-empty">{newsEmpty()}</li>}>
-              <For each={newsPosts()}>{(p) => (
-                <li>
-                  <a href={p.url || "#"} target="_blank" rel="noopener noreferrer">{p.title || t("common.noTitle")}</a>
-                  <span class="post-meta">{[p.publisher, timeAgo(p.ts || null)].filter(Boolean).join(" · ")}</span>
-                </li>
-              )}</For>
-            </Show>
-          </ul>
-          <Show when={!isCryptoTicker(dlgTicker())}>
-          <Show when={fundLoading()}><p class="dlg-status">{t("fund.loading")}</p></Show>
-          <Show when={fundError()}><p class="dlg-status">{fundError()}</p></Show>
-          <Show when={!fundLoading()}>
-            <Show when={fund()?.cik} fallback={<p class="dlg-status">{t("fund.noSec")}</p>}>
-              <h3 class="dlg-sub">{t("fund.title")} <Show when={fund()?.financials?.as_of}><span class="dlg-note">{t("fund.asOf", { d: fund()!.financials!.as_of })}</span></Show></h3>
-              <Show when={fund()?.financials} fallback={<p class="dlg-status">{t("fund.none")}</p>}>
-                <div class="ind-grid">
-                  <div class="ind"><div class="label">{t("fund.revenue")}<Show when={fund()!.financials!.periods?.revenues}><span class="dlg-note"> ({periodLabel(lang, fund()!.financials!.periods!.revenues)})</span></Show></div><div class="value">{fmtM(fund()!.financials!.revenues_ttm)}</div></div>
-                  <div class="ind"><div class="label">{t("fund.netIncome")}<Show when={fund()!.financials!.periods?.net_income}><span class="dlg-note"> ({periodLabel(lang, fund()!.financials!.periods!.net_income)})</span></Show></div><div class="value">{fmtM(fund()!.financials!.net_income_ttm)}</div></div>
-                  <div class="ind"><div class="label">{t("fund.assets")}</div><div class="value">{fmtM(fund()!.financials!.total_assets)}</div></div>
-                  <div class="ind"><div class="label">EPS</div><div class="value">{fund()!.financials!.eps != null ? "$" + fund()!.financials!.eps.toFixed(2) : "-"}</div></div>
-                  <div class="ind"><div class="label">{t("fund.cash")}</div><div class="value">{fmtM(fund()!.financials!.cash)}</div></div>
-                  <div class="ind"><div class="label">{t("fund.opcf")}<Show when={fund()!.financials!.periods?.operating_cf}><span class="dlg-note"> ({periodLabel(lang, fund()!.financials!.periods!.operating_cf)})</span></Show></div><div class="value">{fmtM(fund()!.financials!.operating_cf_ttm)}</div></div>
-                </div>
-              </Show>
-              <h3 class="dlg-sub">{t("fund.filings")}</h3>
-              <Show when={(fund()?.filings.length ?? 0) > 0} fallback={<p class="dlg-status">{t("fund.noFilings")}</p>}>
-                <ul class="post-list">
-                  <For each={fund()!.filings}>{(f) => (
-                    <li>
-                      <a href={f.url} target="_blank" rel="noopener noreferrer">{f.form}{f.docDesc ? " · " + f.docDesc : ""}</a>
-                      <span class="post-meta">{f.date}</span>
-                    </li>
-                  )}</For>
-                </ul>
-              </Show>
-            </Show>
-          </Show>
-          </Show>
-          <p class="disclaimer">{t("ta.disclaimer")}</p>
-        </div>
-      </div>
-
-      {/* 푸터 */}
-      <footer>
-        <h3>{t("footer.title")}</h3>
-        <ul>
-          <li>{t("footer.li1")}</li>
-          <li>{t("footer.li2")}</li>
-        </ul>
-        <p class="disclaimer">{t("footer.disclaimer")}</p>
-      </footer>
     </>
   );
 }
