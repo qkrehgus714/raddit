@@ -1,13 +1,55 @@
 ---
 // 글로벌 레이아웃 — dashboard.html의 <head> + CSS 그대로 이관
+import { LANG_COOKIE, LANG_STORAGE, translate, type Lang } from "@/lib/i18n";
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const title = translate(lang, "page.title");
+const description = translate(lang, "page.description");
+// 첫 방문 언어 (#206) — 아래 인라인 스크립트. 서버는 ?lang > 쿠키 > Accept-Language 로 그렸다.
+// ?lang 이 있으면 그 선택을 저장한다. 없고 쿠키도 없으면 저장된 선택(localStorage) 또는
+// navigator.language(한국어가 아니면 EN)로 정해, 서버가 그린 언어와 다를 때 한 번만 다시 연다.
+// 쿠키가 막힌 브라우저는 ?lang= 으로 다시 열어 반복하지 않는다.
 ---
 
 <!doctype html>
-<html lang="ko">
+<html lang={lang}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>레딧 페니주식 워치보드</title>
+<title>{title}</title>
+<meta name="description" content={description}>
+<meta property="og:type" content="website">
+<meta property="og:title" content={title}>
+<meta property="og:description" content={description}>
+<meta property="og:locale" content={lang === "ko" ? "ko_KR" : "en_US"}>
+<script is:inline define:vars={{ COOKIE: LANG_COOKIE, STORE: LANG_STORAGE }}>
+(function () {
+  try {
+    var html = document.documentElement.lang;
+    var q = new URLSearchParams(location.search).get("lang");
+    var ok = function (v) { return v === "ko" || v === "en"; };
+    var setCookie = function (v) {
+      document.cookie = COOKIE + "=" + v + "; path=/; max-age=31536000; samesite=lax";
+      return document.cookie.split(";").some(function (c) { return c.trim() === COOKIE + "=" + v; });
+    };
+    var saved = null;
+    try { saved = localStorage.getItem(STORE); } catch (e) {}
+    if (ok(q)) {
+      try { localStorage.setItem(STORE, q); } catch (e) {}
+      setCookie(q);
+      return;
+    }
+    var hasCookie = document.cookie.split(";").some(function (c) { return c.trim().indexOf(COOKIE + "=") === 0; });
+    if (hasCookie) return;
+    var want = ok(saved) ? saved : (/^ko(-|_|$)/i.test(navigator.language || "") ? "ko" : "en");
+    if (want === html) { setCookie(want); return; }
+    var url = new URL(location.href);
+    if (!setCookie(want)) url.searchParams.set("lang", want);
+    location.replace(url.toString());
+  } catch (e) {}
+})();
+</script>
 <style is:global>
   :root {
     --bg: #faf9f6; --card: #ffffff; --line: #e8e4da;
@@ -331,6 +373,13 @@
   .gh-badge:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
   .gh-badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .gh-icon { display: inline-block; flex: none; }
+  /* KO | EN 스위치 — gh-badge 옆 작은 글자 버튼 */
+  .lang-toggle { display: inline-flex; align-items: center; gap: 2px; font-size: 0.78rem; color: var(--ink-3); }
+  .lang-toggle button { background: none; border: 0; padding: 2px 3px; font: inherit; font-weight: 600; color: var(--ink-3); cursor: pointer; border-radius: 4px; }
+  .lang-toggle button:hover { color: var(--accent); }
+  .lang-toggle button.active { color: var(--ink); cursor: default; }
+  .lang-toggle button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .lang-toggle .sep { color: var(--line); }
   .gh-stars { font-variant-numeric: tabular-nums; }
   .view-toggle { display: inline-flex; gap: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .view-toggle button { background: var(--card); color: var(--ink-2); border: 0; padding: 6px 12px; font-size: .85rem; cursor: pointer; }
