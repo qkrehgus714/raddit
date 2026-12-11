@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  enteredSignal, glideDuration, glideFps, glideFrom, glideAt, growthRate, phaseOf, pulsePeriod, pulseWave,
+  enteredSignal, glideDuration, glideFps, glideFrom, glideAt, growthRate, phaseOf, pulsePeriod, pulseWave, glideTail, rateChanges,
   type Glide,
 } from "./mapMotion";
 
@@ -150,5 +150,29 @@ describe("enteredSignal — 갱신 사이 강·급증 진입", () => {
   });
   it("같은 인덱스 값 교체(실시간 → 실시간)도 비교한다", () => {
     expect(enteredSignal({ A: "--w" }, 2, { A: "--s" }, 2)).toEqual(["A"]);
+  });
+});
+
+describe("glideTail (#221)", () => {
+  it("출발점 쪽으로 최대 max px 꼬리", () => {
+    expect(glideTail([0, 0], [100, 0], 28)).toEqual([[72, 0], [100, 0]]);
+  });
+  it("max 보다 짧게 움직였으면 출발점까지", () => {
+    expect(glideTail([90, 0], [100, 0], 28)).toEqual([[90, 0], [100, 0]]);
+  });
+  it("거의 안 움직였으면 없음", () => {
+    expect(glideTail([5, 5], [5.2, 5], 28)).toBeNull();
+  });
+});
+
+describe("rateChanges (#221)", () => {
+  it("오른 종목과 내린 종목을 나눈다", () => {
+    const r = rateChanges(new Map([["A", 3], ["B", 4], ["C", 5]]), new Map([["A", 3.5], ["B", 3.2], ["C", 5.02]]));
+    expect([...r.up]).toEqual(["A"]);
+    expect([...r.down]).toEqual(["B"]);
+  });
+  it("새로 들어온 종목은 세지 않는다", () => {
+    const r = rateChanges(new Map(), new Map([["A", 3]]));
+    expect(r.up.size + r.down.size).toBe(0);
   });
 });
