@@ -6,20 +6,20 @@
  * 언급이 늘었다는 사실을 보여 줄 뿐 가격 방향을 예측하지 않는다.
  *
  * 움직임: 72시간 재생(재생·일시정지·속도·슬라이더), 프레임 사이 보간, 6시간 꼬리,
- * ×3(강·급증) 진입 순간 목록 강조, 새로 들어온 종목 페이드인, 숫자 카운트업.
+ * ×3(강·급증) 진입 순간 파동과 목록 강조, 새로 들어온 종목 페이드인, 숫자 카운트업.
  * 페이지가 열려 있으면 정시+5분마다 다시 받아 새 프레임이 하나 붙으면 한 칸 움직인다.
  * 지금 시각을 보는 동안의 상시 움직임(mapMotion.ts):
  *  - 미끄러짐: 실시간·정시 새 값이 오면 점이 다음 갱신 예정 시각까지 등속으로 새 자리로 간다.
  *    숫자·목록·판정은 즉시 새 값. 3px 넘게 남으면 점선 고리가 실제 자리를 표시. 1~15fps 가변.
- *  (파동 고리·맥박은 장식 움직임을 줄이며 뺐다, #219. 맥박 계산은 점 툴팁의 증가율로만 쓴다)
- * prefers-reduced-motion 이면 보간·꼬리·미끄러짐 없이 시각 단위 정지 화면.
+ *  - 맥박: 신호·관찰 종목 중 최근 약 3시간 언급이 는 점만 제자리에서 밝아졌다 어두워진다(20fps).
+ * prefers-reduced-motion 이면 보간·파동·꼬리·미끄러짐·맥박 없이 시각 단위 정지 화면.
  * 탭이 숨으면 모든 루프를 멈추고, 지도가 화면 밖이면 미끄러짐·맥박 루프도 멈춘다.
  */
 import { batch, type JSX, createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from "solid-js";
 import type { MentionHistory } from "../lib/mentionHistory";
 import { advance, crossings, interp, mergeUpdate, nextFetchDelay, remapPos, sameLive, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
 import {
-  enteredSignal, glideAt, glideDuration, glideFps, glideFrom, growthRate, phaseOf, pulsePeriod,
+  enteredSignal, glideAt, glideDuration, glideFps, glideFrom, growthRate, phaseOf, pulsePeriod, pulseWave, PULSE_FPS,
   type Glide, type XY,
 } from "../lib/mapMotion";
 import {
@@ -28,6 +28,7 @@ import {
 } from "../lib/mentionMap";
 import { fmtPrice, sessionTag, stageDesc, stageName, type PriceSession, type Stage } from "../lib/format";
 import { makeT, translate, type Lang } from "../lib/i18n";
+import { stars } from "../lib/hype";
 
 /** 신호 API 행에서 지도가 쓰는 부분 — 이름·단계·가격(참고) */
 export interface MapSigInfo {
@@ -57,6 +58,7 @@ export function kstLabel(ts: number, lang: Lang = "ko"): { day: string; hm: stri
 const fmtB = (b: number) => (b < 0.05 ? "0" : b < 10 ? b.toFixed(1) : b.toFixed(0));
 const ease = (f: number) => f * f * (3 - 2 * f);
 const TRAIL = 6;          // 꼬리: 최근 6시간
+const RIPPLE_MS = 1100;
 const COUNT_MS = 600;
 const FLASH_MS = 1200;
 /** 실시간 점 재조회 간격 — 서버 폴러(장중 90초)가 값을 바꾸는 주기보다 짧게 */
@@ -95,6 +97,7 @@ export default function SignalMap(props: {
   const rmq = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
   const [ps, setPs] = createSignal<PlayerState>({ pos: 0, playing: false, speed: 1, reduced: !!rmq?.matches, follow: true });
   const [now, setNow] = createSignal(0);
+  const [ripples, setRipples] = createSignal<Array<{ id: number; tk: string; t0: number }>>([]);
   const [flash, setFlash] = createSignal<Set<string>>(new Set());
   /** 자동으로 최신 시각까지 움직이는 중(정시·실시간 한 칸 이동) — 이동 중에도 '지금'으로 본다 */
   const [toNow, setToNow] = createSignal(false);
@@ -102,7 +105,7 @@ export default function SignalMap(props: {
 
   // ── rAF 루프: 재생 중이거나 파동·카운트업이 남아 있을 때만 돈다
   let raf = 0, lastT = 0, alive = true;
-  const busy = (t: number) => ps().playing || t - countT0 < COUNT_MS;
+  const busy = (t: number) => ps().playing || ripples().length > 0 || t - countT0 < COUNT_MS;
   const frame = (t: number) => {
     raf = 0;
     const dt = lastT ? Math.min(0.25, (t - lastT) / 1000) : 0;
@@ -110,6 +113,7 @@ export default function SignalMap(props: {
     setNow(t);
     const s = ps();
     if (s.playing) setPs(advance(s, dt, n()));
+    if (ripples().some(r => t - r.t0 >= RIPPLE_MS)) setRipples(ripples().filter(r => t - r.t0 < RIPPLE_MS));
     // frame 안에서 setPs 가 효과를 돌려 kick() 으로 이미 예약했을 수 있다 — 콜백은 하나만
     if (busy(t) && !document.hidden) { if (!raf) raf = requestAnimationFrame(frame); }
     else lastT = 0;
@@ -248,9 +252,11 @@ export default function SignalMap(props: {
     fire(crossings(h.lv, from, p));
     kick();
   });
-  /** ×3(강·급증) 진입: 목록 강조·알림(파동 고리는 #219 에서 뺐다) */
+  /** ×3(강·급증) 진입 파동과 목록 강조 */
   function fire(crossed: string[]) {
     if (!crossed.length) return;
+    const t = performance.now();
+    setRipples([...ripples(), ...crossed.map((tk, k) => ({ id: t + k, tk, t0: t }))]);
     setFlash(new Set(crossed));
     props.sfx?.play("chime");
     props.onSurge?.(crossed);
@@ -350,9 +356,17 @@ export default function SignalMap(props: {
     return out;
   });
   const [onScreen, setOnScreen] = createSignal(true);
+  const [pNow, setPNow] = createSignal(0);
+  const pulseOn = () => ambient() && pulses().size > 0;
+  /** 맥박 세기 0~1 — 맥박 없는 점은 0 */
+  const pulseOf = (tk: string) => {
+    if (!pulseOn()) return 0;
+    const q = pulses().get(tk);
+    return q ? pulseWave(pNow() / 1000, q.T, q.ph) : 0;
+  };
 
   // ── 상시 움직임 루프: 미끄러짐(1~15fps, 속도에 맞춰)·맥박(20fps) 중 필요한 것만, 쉴 땐 타이머로 잔다
-  let ambRaf = 0, ambT: ReturnType<typeof setTimeout> | undefined, lastG = 0;
+  let ambRaf = 0, ambT: ReturnType<typeof setTimeout> | undefined, lastG = 0, lastP = 0;
   const stopAmb = () => { cancelAnimationFrame(ambRaf); ambRaf = 0; clearTimeout(ambT); };
   const ambTick = () => {
     ambRaf = 0;
@@ -370,6 +384,11 @@ export default function SignalMap(props: {
       }
       if (glides.size) wait = Math.min(wait, 1000 / glideFps(glidePxS) - (t - lastG));
     }
+    if (pulseOn()) {
+      const step = 1000 / PULSE_FPS;
+      if (t - lastP >= step - 2) { lastP = t; setPNow(t); }
+      wait = Math.min(wait, step - (t - lastP));
+    }
     if (wait === Infinity) return;
     if (wait > 60) ambT = setTimeout(() => { ambRaf = requestAnimationFrame(ambTick); }, wait - 20);
     else ambRaf = requestAnimationFrame(ambTick);
@@ -379,6 +398,8 @@ export default function SignalMap(props: {
     clearTimeout(ambT);
     ambRaf = requestAnimationFrame(ambTick);
   }
+  // 맥박 대상이 생기거나 지금 시각으로 돌아오면 루프를 깨운다
+  createEffect(() => { if (pulseOn() && onScreen()) kickAmb(); });
 
   /** 지금 그릴 위치(보간) — rAF 마다 바뀐다. */
   const draw = createMemo(() => {
@@ -512,7 +533,7 @@ export default function SignalMap(props: {
     <div class="smap">
       <div class="sgrid">
         {/* 왼쪽: 지도 카드 — 이 카드의 높이가 오른쪽 목록 패널 높이를 정한다 (#211) */}
-        <div class="mapcard">
+        <div class="mapcard ent" style={{ "--i": 1 }}>
           <div class="mh">
             {props.badge?.()}
             <span class="sp" />
@@ -588,6 +609,14 @@ export default function SignalMap(props: {
                   }}</For>
                 </g>
                 <g>
+                  <For each={ripples()}>{(r) => {
+                    const d = () => draw().get(r.tk), k = () => Math.min(1, Math.max(0, (now() - r.t0) / RIPPLE_MS));
+                    return <Show when={d()}>
+                      <circle class="ripple" cx={d()!.p[0]} cy={d()!.p[1]} r={6 + 34 * k()} style={{ opacity: 1 - k(), "stroke-width": 3 * (1 - k()) + 0.5 }} />
+                    </Show>;
+                  }}</For>
+                </g>
+                <g>
                   <For each={hist()!.tickers}>{(tk) => {
                     const d = () => draw().get(tk);
                     return <Show when={d()}>
@@ -595,7 +624,12 @@ export default function SignalMap(props: {
                         tabindex="0" role="button" aria-label={t("map.detail", { tk })}
                         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(tk); } }}>
                         <circle class="hit" cx={d()!.p[0]} cy={d()!.p[1]} r={Math.max(d()!.r, 11)} />
-                        <circle class={`pt ${lvCls(d()!.lv)}`} classList={{ q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r}>
+                        {/* 맥박: 퍼지지 않고 제자리에서 밝아졌다 어두워진다 — ×3 진입 파동(퍼지는 고리)과 구별 */}
+                        <Show when={pulseOn() && pulses().get(tk)}>{(q) =>
+                          <circle class={`halo ${lvCls(d()!.lv)}`} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r + 3 + 2.5 * pulseOf(tk)}
+                            style={{ opacity: pulseOf(tk) * (q().sig ? 0.3 : 0.16) }} />
+                        }</Show>
+                        <circle class={`pt ${lvCls(d()!.lv)}`} classList={{ q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r * (1 + 0.12 * pulseOf(tk))}>
                           <title>{tk}{pulses().get(tk) ? t("map.pulse", { pct: pulses().get(tk)!.pct.toFixed(1) }) : ""}</title>
                         </circle>
                       </g>
@@ -615,21 +649,21 @@ export default function SignalMap(props: {
             </Show>
           </section>
           <div class="legend">
-            <span><i class="lg-strong" />{lv("strong")}</span>
-            <span><i class="lg-surge" />{lv("surge")}</span>
-            <span><i class="lg-watch" />{lv("watch")}</span>
+            <span><i style={{ background: "var(--pink)" }} />{lv("strong")} {stars("strong")}</span>
+            <span><i style={{ background: "var(--pur)" }} />{lv("surge")} {stars("surge")}</span>
+            <span><i style={{ background: "var(--yel)" }} />{lv("watch")} {stars("watch")}</span>
             <span>{t("map.legendTrail")}</span>
           </div>
         </div>
 
         {/* 오른쪽: 지금 신호 — 지도 카드와 같은 높이, 넘치면 안에서 스크롤 (#211 오너 요청) */}
-        <aside class="sig-panel">
+        <aside class="sig-panel ent" style={{ "--i": 2 }}>
           <div class="sig-panel-in">
             <div class="mh">
               <h3 class="h3">{atNow() ? t("map.now") : t("map.at", { hm: at()?.hm ?? "" })}</h3>
               <span class="cnt">{hist() ? t("map.count", { n: list().length }) : ""}</span>
               <span class="sp" />
-              <Show when={atNow() && liveInfo()?.checked}><span class="live">Live</span></Show>
+              <Show when={atNow() && liveInfo()?.checked}><span class="live live-pulse">Live</span></Show>
             </div>
             <ul class="sig-scroll" tabindex="0" aria-label={t("map.listAria")}>
               <Show when={list().length} fallback={
@@ -645,6 +679,7 @@ export default function SignalMap(props: {
                         <span class="x">×{c().ratio.toFixed(1)}</span>
                         <span class="nm">{inf()?.name ?? ""}</span>
                         <span class="rw">
+                          <span class="stars" aria-hidden="true">{stars(it().level)}</span>
                           <b class="lvt">{lv(it().level)}</b>
                           <Show when={inf() && atNow()}><span class="stg" title={stageDesc(lang, inf()!.stage)}>{stageName(lang, inf()!.stage)}</span></Show>
                           <span>{t("map.rowM", { m: Math.round(c().m), b: fmtB(it().b) })}</span>
