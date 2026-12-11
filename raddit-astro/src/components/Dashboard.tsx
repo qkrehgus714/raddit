@@ -1,6 +1,6 @@
 // raddit 메인 대시보드 — SolidJS 컴포넌트
 // dashboard.html 1,126줄을 컴포넌트화. 모든 기능 100% 동등.
-import { createSignal, createEffect, onMount, onCleanup, createMemo, Show, For, type JSX } from "solid-js";
+import { createSignal, createEffect, createComputed, onMount, onCleanup, createMemo, Show, For, type JSX } from "solid-js";
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, ColorType, CrosshairMode, LineStyle, LineType, createSeriesMarkers } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams, TickMarkFormatter, ISeriesMarkersPluginApi, SeriesMarker } from "lightweight-charts";
 import { computeDivergences } from "../lib/indicators";
@@ -10,8 +10,9 @@ import { extSessionLabel, fmtPrice, fmtVol, sessionTag, stageName, type PriceSes
 import { analysisText, errText, fmtInt, intlLocale, makeT, periodLabel, themeLabel, timeAgo as timeAgoL, type Lang, type MsgKey, type T } from "../lib/i18n";
 import LangToggle from "./LangToggle";
 import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
+import { flipCapture, flipPlay, roll, rollDir } from "../lib/motion";
 import { Sfx } from "../lib/sound";
-import { gaugeValue, mentionTotals, rankMove, SORT_KEYS, sortRows, type SortKey } from "../lib/hype";
+import { gaugeDeg, gaugeValue, mentionTotals, rankMove, SORT_KEYS, sortRows, type SortKey } from "../lib/hype";
 
 // ── 상수 ──
 const FALSE_POSITIVE = new Set(["EU","IQ","RR","LINK","DC","API","LOT","ALL","PR","MA","D","ES","GL","IP","CAT","MU","ON","SO","IT","GO","AN","BE"]);
@@ -67,11 +68,27 @@ function extChgHtml(d: Row, lang: Lang): string {
   return `<span class="ext-chg ${cls}"${title}>${label} ${sign}${d.extChg.toFixed(1)}%</span>`;
 }
 /**
- * 바뀌는 숫자 칸. 예전(#211)엔 자리마다 굴렸지만, 장식 움직임을 줄이면서(#219) 값만 바꾼다.
- * 호출부(k·flash)는 그대로 둔다.
+ * 굴러가는 숫자 (#211). k 를 주면 같은 k 의 직전 값에서 굴러간다 — 새로고침으로 행이 새로 그려져도
+ * 바뀐 자리만 움직인다. flash 면 값이 오르내린 방향으로 칸을 잠깐 물들인다.
  */
+const rollCache = new Map<string, string>();
 function Roll(p: { v: string; k?: string; class?: string; flash?: boolean }) {
-  return <span class={p.class}>{p.v}</span>;
+  let el!: HTMLSpanElement;
+  createEffect(() => {
+    const v = p.v, k = p.k;
+    const old = k != null ? rollCache.get(k) : undefined;
+    if (old != null && el.dataset.v == null) { el.dataset.v = old; el.textContent = old; }
+    const prev = el.dataset.v;
+    roll(el, v);
+    if (p.flash && prev != null && prev !== v) {
+      const c = el.closest("td") ?? el;
+      const cls = rollDir(prev, v) > 0 ? "fl-up" : "fl-dn";
+      c.classList.remove("fl-up", "fl-dn"); void (c as HTMLElement).offsetWidth; c.classList.add(cls);
+      setTimeout(() => c.classList.remove(cls), 700);
+    }
+    if (k != null) rollCache.set(k, v);
+  });
+  return <span class={p.class} ref={el}>{""}</span>;
 }
 
 export default function Dashboard(props: { lang: Lang }) {
@@ -120,8 +137,7 @@ export default function Dashboard(props: { lang: Lang }) {
   let sfx: Sfx | null = null;
   const [soundOn, setSoundOn] = createSignal(false);
   const toggleSound = () => { if (!sfx) return; sfx.set(!sfx.on); setSoundOn(sfx.on); };
-  /** 마지막으로 데이터를 받은 시각(KST hh:mm) — 머리에 "마지막 갱신" 으로 보인다 (#219) */
-  const [updatedAt, setUpdatedAt] = createSignal("");
+  const [clock, setClock] = createSignal("");
 
   // 📡 신호 뷰 (#128) — 레딧 언급 급증 × 가격 단계. 기존 ⚡ 급등·🔥 Hype 탭을 합쳤다(D12).
   type Stage = "early" | "active" | "down";
@@ -384,7 +400,6 @@ export default function Dashboard(props: { lang: Lang }) {
       setRows(filtered);
       setScanned(data.scanned);
       setSnapshot(t("header.asOf", { t: data.generated_at }));
-      setUpdatedAt(String(data.generated_at ?? "").slice(11, 16));
       setStatus("");
     } catch (err: any) {
       setStatus(fail(err));
@@ -1185,7 +1200,11 @@ export default function Dashboard(props: { lang: Lang }) {
     const wake = () => sfx?.wake();
     addEventListener("pointerdown", wake, { passive: true });
     addEventListener("keydown", wake);
-    onCleanup(() => { removeEventListener("pointerdown", wake); removeEventListener("keydown", wake); });
+    const clockFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+    const tickClock = () => setClock(clockFmt.format(new Date()));
+    tickClock();
+    const clockId = setInterval(tickClock, 1000);
+    onCleanup(() => { clearInterval(clockId); removeEventListener("pointerdown", wake); removeEventListener("keydown", wake); });
     fetch("/api/version").then(r => r.json()).then(d => { if (d.version) setVersion(`v${d.version}`); }).catch(() => {});
     fetch("/api/stars").then(r => r.json()).then(d => { if (d.stars != null) setStarCount(d.stars); }).catch(() => {});
     document.addEventListener("keydown", onKeydown);
@@ -1243,13 +1262,29 @@ export default function Dashboard(props: { lang: Lang }) {
     toastT = setTimeout(() => setToastTk(null), 2800);
   };
   onCleanup(() => clearTimeout(toastT));
+  const moon = () => (
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M6 1a7 7 0 1 0 9 9A6 6 0 0 1 6 1z" /></svg>
+  );
   /** 장외 세션 배지 — 정규장·휴장이 아니면 "가격은 참고용"을 밝힌다 */
   const SessionBadge = (): JSX.Element => (
     <Show when={sigSession() && sigSession() !== "regular" && sigSession() !== "closed"}>
-      <span class="ovn">{sessionLabel(sigSession()!)}</span>
+      <span class="ovn">{moon()}{sessionLabel(sigSession()!)}</span>
     </Show>
   );
 
+  // ── FLIP: 표 순서가 바뀌면 행이 새 자리로 미끄러진다 (#211) ──
+  let listRef: HTMLDivElement | undefined;
+  let flipBefore = new Map<string, number>();
+  let flipReady = false;
+  createComputed(() => { sortedRows(); viewMode(); flipBefore = flipReady ? flipCapture(listRef) : new Map(); });
+  createEffect(() => {
+    sortedRows();
+    if (!flipReady) { if (sortedRows().length) flipReady = true; return; }
+    flipPlay(listRef, flipBefore);
+  });
+  /** 첫 표시 때만 행이 차례로 들어온다 — 새로고침마다 다시 하면 FLIP 과 겹친다 */
+  const [firstRows, setFirstRows] = createSignal(true);
+  createEffect(() => { if (sortedRows().length && firstRows()) setTimeout(() => setFirstRows(false), 1200); });
   // 새로고침으로 숫자가 바뀌면 작은 틱
   let lastTracked = -1;
   createEffect(() => { const v = hero().tracked; if (lastTracked >= 0 && v !== lastTracked) sfx?.play("tick"); lastTracked = v; });
@@ -1269,28 +1304,57 @@ export default function Dashboard(props: { lang: Lang }) {
         )}</Show>
       </div>
       <main class="wrap">
-        <header class="hd">
+        <header class="hd ent">
           <h1 class="logo">
-            <span>raddit</span>
-            <small>{t("hd.tag")}</small>
+            <span class="flame" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M12 2s5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 1-3s0 2 2 2c0-4 2-9 2-9z" /></svg></span>
+            <span>raddit<small>{t("hd.tag")}</small></span>
             <span class="sr"> — {marketVal() === "crypto" ? t("header.crypto") : t("header.stocks")}</span>
           </h1>
+          <div class="meter card" role="img" aria-label={t("hd.gaugeAria", { n: fmtInt(lang, hero().tracked) })} title={t("hd.gaugeNote")}>
+            <svg viewBox="0 0 118 66" aria-hidden="true">
+              <defs><linearGradient id="hype-g"><stop offset="0" stop-color="var(--yel)" /><stop offset=".6" stop-color="var(--org)" /><stop offset="1" stop-color="var(--pink)" /></linearGradient></defs>
+              <path d="M8 60a51 51 0 0 1 102 0" fill="none" stroke="var(--soft)" stroke-width="12" stroke-linecap="round" />
+              <path class="arc" d="M8 60a51 51 0 0 1 102 0" fill="none" stroke="url(#hype-g)" stroke-width="12" stroke-linecap="round" stroke-dasharray="160" style={{ "stroke-dashoffset": (160 * (1 - hero().gauge)).toFixed(1) }} />
+              <g class="needle" style={{ transform: `rotate(${gaugeDeg(hero().gauge).toFixed(1)}deg)` }}>
+                <line x1="59" y1="60" x2="59" y2="16" stroke="var(--ink)" stroke-width="4" stroke-linecap="round" />
+                <circle cx="59" cy="60" r="6" fill="var(--ink)" />
+              </g>
+            </svg>
+            <div class="mt">
+              <div class="lbl">{t("hero.tracked")}</div>
+              <div class="val"><Roll v={rows().length ? fmtInt(lang, hero().tracked) : "–"} /></div>
+              <div class="lbl">{t("hd.scanned", { n: scanned() ? fmtInt(lang, tiles().scanned) : "–" })}</div>
+            </div>
+          </div>
           <div class="ctl">
-            <span class="upd" classList={{ loading: loading() }}>
-              {updatedAt() ? t("hd.updated", { hm: updatedAt() }) : t("common.loading")}
-              <Show when={sigSession() && sigSession() !== "regular" && sigSession() !== "closed"}>{" · "}{sessionLabel(sigSession()!)}</Show>
+            <span class="ovb" classList={{ loading: loading() }} title={sigSession() && sigSession() !== "regular" && sigSession() !== "closed" ? sessionLabel(sigSession()!) : undefined}>
+              <Show when={sigSession() && sigSession() !== "regular" && sigSession() !== "closed"}>{moon()}<span>{sessionTag(lang, sigSession() as PriceSession)}</span><span aria-hidden="true">·</span></Show>
+              <span class="live-l">{clock()} KST</span>
             </span>
+            <span class="ver-badge" role="button" tabindex="0"
+              onClick={openChangelog}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChangelog(); } }}
+              title={t("header.changelog")}>{version()}</span>
+            <a class="gh-badge" href="https://github.com/qkrehgus714/raddit" target="_blank" rel="noopener noreferrer" title={t("header.github")} aria-label={t("header.github")}>
+              <svg class="gh-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0016 8c0-4.42-3.58-8-8-8z" /></svg>
+              <Show when={starCount() != null}><span class="gh-stars">★ {starCount()}</span></Show>
+            </a>
             <LangToggle lang={lang} label={t("header.lang")} />
-            <button type="button" class="snd" aria-pressed={soundOn()} onClick={toggleSound}>
-              {soundOn() ? t("sound.on") : t("sound.off")}
+            <button type="button" class="snd" aria-pressed={soundOn()} aria-label={soundOn() ? t("sound.on") : t("sound.off")} onClick={toggleSound}>
+              <Show when={soundOn()} fallback={
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z" /><path d="m22 9-6 6M16 9l6 6" /></svg>
+              }>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" /></svg>
+              </Show>
+              <span class="snd-l">{soundOn() ? t("sound.on") : t("sound.off")}</span>
             </button>
           </div>
         </header>
 
-        <nav class="tabs" role="tablist" aria-label={t("tab.nav")}>
+        <nav class="tabs ent" style={{ "--i": 1 }} role="tablist" aria-label={t("tab.nav")}>
           <button type="button" role="tab" aria-selected={activeTab() === "rank"} onClick={() => goTab("rank")}>{t("tab.rank")}</button>
           <button type="button" role="tab" aria-selected={activeTab() === "signals"} onClick={() => goTab("signals")}>
-            {t("tab.signals")}<Show when={hero().sig > 0}><span class="n" aria-label={t("tab.sigCount", { n: hero().sig })}>{hero().sig}</span></Show>
+            {t("tab.signals")}<Show when={hero().sig > 0}><span class="n" aria-label={t("tab.sigCount", { n: hero().sig })}><Roll v={String(hero().sig)} /></span></Show>
           </button>
           <Show when={dlgOpen() && dlgTicker()}>
             <span class="tab-det">
@@ -1302,12 +1366,7 @@ export default function Dashboard(props: { lang: Lang }) {
         </nav>
 
         {/* 요약 타일 — 게이지 밖의 숫자들 */}
-        <section class="stats" aria-label={t("hero.aria")}>
-          <div class="stat">
-            <div class="k">{t("hero.tracked")}</div>
-            <b>{rows().length ? fmtInt(lang, hero().tracked) : "–"}</b>
-            <div class="s">{hero().prev > 0 ? t("hd.vsPrev", { v: fmtSigned((hero().now - hero().prev) / hero().prev * 100) }) : ""}</div>
-          </div>
+        <section class="stats ent" style={{ "--i": 2 }} aria-label={t("hero.aria")}>
           <div class="stat">
             <div class="k">{t("tile.topMentioned")}</div>
             <Show when={tiles().topClean} fallback={<b>–</b>}>{(c) => <b>{c().ticker} <span class="u"><Roll v={fmtInt(lang, c().mentions)} /></span></b>}</Show>
@@ -1348,7 +1407,7 @@ export default function Dashboard(props: { lang: Lang }) {
             </div>
             <span class="hint">{viewMode() === "grid" ? t("hint.grid") : t("hint.cards")}</span>
           </div>
-          <div class="flt">
+          <div class="flt ent" style={{ "--i": 3 }}>
             <label><span class="lab">{t("ctl.market")}</span>
               <select value={marketVal()} disabled={loading()} onChange={(e) => { if (e.currentTarget.value !== marketVal()) { sfx?.play("click"); toggleMarket(); } }}>
                 <option value="stocks">{t("ctl.stocks")}</option>
@@ -1453,7 +1512,7 @@ export default function Dashboard(props: { lang: Lang }) {
                 </div>
               )}</For>
             </div>
-            <div class="rows" role="list">
+            <div class="rows" role="list" ref={listRef} classList={{ first: firstRows() }}>
               <Show when={sortedRows().length} fallback={
                 <div class="empty">{loading() ? t("common.loading") : t("list.empty")}</div>
               }>
@@ -1555,7 +1614,7 @@ export default function Dashboard(props: { lang: Lang }) {
             <div class="sig-unrel">
               <button type="button" class="btn sig-unrel-btn" aria-expanded={unrelOpen()} onClick={() => setUnrelOpen(!unrelOpen())}
                 title={t("sig.unrelTitle")}>
-                {t("sig.unrel")} <span class="cnt">{sigUnrelated().length}</span>
+                {unrelOpen() ? "▾" : "▸"} {t("sig.unrel")} <span class="cnt">{sigUnrelated().length}</span>
               </button>
               <Show when={unrelOpen()}>
                 <div class="tbl-x">
@@ -1813,20 +1872,14 @@ export default function Dashboard(props: { lang: Lang }) {
           <p class="disclaimer">{t("ta.disclaimer")}</p>
         </section>
 
-        {/* 만든 이유 + 한 줄 푸터 (#219) */}
-        <section class="about" aria-labelledby="about-h">
-          <h3 id="about-h">{t("about.title")}</h3>
-          <p>{t("about.body")}</p>
-          <p class="dim">{t("footer.li1")} {t("footer.li2")}</p>
-        </section>
-        <footer class="foot">
-          <span class="ver-badge" role="button" tabindex="0"
-            onClick={openChangelog}
-            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChangelog(); } }}
-            title={t("header.changelog")}>raddit {version()}</span>
-          <a href="https://github.com/qkrehgus714/raddit" target="_blank" rel="noopener noreferrer" title={t("header.github")}>GitHub{starCount() != null ? ` (${starCount()})` : ""}</a>
-          <span>{t("footer.data")}</span>
-          <span>{t("footer.disclaimer")}</span>
+        {/* 푸터 */}
+        <footer>
+          <h3>{t("footer.title")}</h3>
+          <ul>
+            <li>{t("footer.li1")}</li>
+            <li>{t("footer.li2")}</li>
+          </ul>
+          <p class="disclaimer"><b class="hypeb">{t("footer.hype")}</b> {t("footer.disclaimer")}</p>
         </footer>
       </main>
 
