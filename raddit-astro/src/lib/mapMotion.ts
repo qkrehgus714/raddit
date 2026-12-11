@@ -94,28 +94,3 @@ export function enteredSignal(
 ): string[] {
   return Object.keys(nextLv).filter(tk => SIG(nextLv[tk][nextIdx]) && !SIG(prevLv[tk]?.[prevIdx]));
 }
-
-/**
- * 미끄러지는 점 뒤의 짧은 꼬리(#221): 지금 자리 p 에서 출발점 쪽으로 최대 max px.
- * 아직 거의 안 움직였으면(0.5px 미만) null.
- */
-export function glideTail(from: XY, p: XY, max = 28): [XY, XY] | null {
-  const dx = p[0] - from[0], dy = p[1] - from[1], d = Math.hypot(dx, dy);
-  if (!(d >= 0.5)) return null;
-  const k = Math.min(d, max) / d;
-  return [[p[0] - dx * k, p[1] - dy * k], p];
-}
-
-/**
- * 실시간 갱신 때 언급 배수가 바뀐 종목(#221) — 목록 행을 잠깐 물들인다.
- * prev 에 없던 종목(새로 들어옴)은 세지 않는다. eps 이하 변화도 무시.
- */
-export function rateChanges(prev: ReadonlyMap<string, number>, next: ReadonlyMap<string, number>, eps = 0.05): { up: Set<string>; down: Set<string> } {
-  const up = new Set<string>(), down = new Set<string>();
-  for (const [tk, v] of next) {
-    const o = prev.get(tk);
-    if (o == null || Math.abs(v - o) <= eps) continue;
-    (v > o ? up : down).add(tk);
-  }
-  return { up, down };
-}

@@ -19,7 +19,7 @@ import { batch, type JSX, createSignal, createMemo, createEffect, onMount, onCle
 import type { MentionHistory } from "../lib/mentionHistory";
 import { advance, crossings, interp, mergeUpdate, nextFetchDelay, remapPos, sameLive, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
 import {
-  enteredSignal, glideAt, glideDuration, glideFps, glideFrom, glideTail, growthRate, phaseOf, pulsePeriod, rateChanges,
+  enteredSignal, glideAt, glideDuration, glideFps, glideFrom, growthRate, phaseOf, pulsePeriod,
   type Glide, type XY,
 } from "../lib/mapMotion";
 import {
@@ -383,7 +383,7 @@ export default function SignalMap(props: {
   /** 지금 그릴 위치(보간) — rAF 마다 바뀐다. */
   const draw = createMemo(() => {
     const h = hist(), xy = XY(), gt = gNow();
-    const out = new Map<string, { p: [number, number]; op: number; r: number; sig: boolean; lv: string | null; trail: string; tgt: XY | null; tail: [XY, XY] | null }>();
+    const out = new Map<string, { p: [number, number]; op: number; r: number; sig: boolean; lv: string | null; trail: string; tgt: XY | null }>();
     if (!h || !n()) return out;
     const i = i0(), j = Math.min(last(), i + 1), f = frac(), cur = pos(), reduced = ps().reduced;
     const gliding = f === 0 && i === last() && glides.size > 0;
@@ -393,12 +393,11 @@ export default function SignalMap(props: {
       if (!p) continue;
       // 미끄러지는 중이면 목표(새 값) 대신 지금 지나는 자리에 그리고, 3px 넘게 남으면 목표에 점선 고리
       const g = gliding ? glides.get(tk) : undefined;
-      let tgt: XY | null = null, tail: [XY, XY] | null = null;
+      let tgt: XY | null = null;
       if (g) {
         const to = p, q = glideAt(g, to, gt).p;
         p = q;
         if (Math.hypot(to[0] - q[0], to[1] - q[1]) > 3) tgt = to;
-        tail = glideTail(g.from, q);
       }
       const lv = levelAt(h, tk, cur), sig = lv === "strong" || lv === "surge";
       const ma = h.m[tk][i], mb = h.m[tk][j], m = ma != null && mb != null ? ma + (mb - ma) * f : (ma ?? mb ?? 0);
@@ -412,7 +411,7 @@ export default function SignalMap(props: {
         }
         if (pen && f > 0) trail += "L" + p[0].toFixed(1) + "," + p[1].toFixed(1);
       }
-      out.set(tk, { p, op: opacity, r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, trail, tgt, tail });
+      out.set(tk, { p, op: opacity, r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, trail, tgt });
     }
     return out;
   });
@@ -475,21 +474,6 @@ export default function SignalMap(props: {
   const atNow = () => ps().follow || toNow();
   createEffect(() => { if (ps().follow && toNow()) setToNow(false); });
   const toLatest = () => setPs({ ...ps(), pos: last(), playing: false, follow: true });
-  // 실시간 갱신으로 배수가 바뀐 행을 잠깐 물들인다 (#221). 재생·과거 보기 중엔 하지 않는다.
-  const [bump, setBump] = createSignal<{ up: Set<string>; down: Set<string> }>({ up: new Set(), down: new Set() });
-  let prevRates: Map<string, number> | null = null, bumpT: ReturnType<typeof setTimeout> | undefined;
-  createEffect(() => {
-    const cur = new Map(list().map(x => [x.ticker, x.ratio] as [string, number]));
-    const live = atNow() && !ps().playing && !ps().reduced;
-    const prev = prevRates; prevRates = cur;
-    if (!prev || !live) return;
-    const ch = rateChanges(prev, cur);
-    if (!ch.up.size && !ch.down.size) return;
-    setBump(ch);
-    clearTimeout(bumpT);
-    bumpT = setTimeout(() => setBump({ up: new Set(), down: new Set() }), 1600);
-  });
-  onCleanup(() => clearTimeout(bumpT));
 
   const pick = (tk: string): MapPick => {
     const h = hist()!, i = pos(), m = h.m[tk]?.[i] ?? null, b = h.b[tk]?.[i] ?? null;
@@ -569,13 +553,6 @@ export default function SignalMap(props: {
             }>
               <svg class="smap-svg" viewBox={`0 0 ${box().W} ${box().H}`} width={box().W} height={box().H}
                 role="group" aria-label={t("map.aria")}>
-                {/* ×3 신호 구역: 왼쪽 위(언급 급증)로 갈수록 조금 진해지는 금색 (#221) */}
-                <defs>
-                  <linearGradient id="smap-zone-g" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0" style={{ "stop-color": "var(--pur)", "stop-opacity": "0.16" }} />
-                    <stop offset="1" style={{ "stop-color": "var(--pur)", "stop-opacity": "0.03" }} />
-                  </linearGradient>
-                </defs>
                 <g>
                   <For each={statics()!.xt}>{(v) => <>
                     <line class="grid" x1={scale()!.x(v)} x2={scale()!.x(v)} y1={scale()!.Y1} y2={scale()!.Y0} />
@@ -602,15 +579,6 @@ export default function SignalMap(props: {
                     </Show>;
                   }}</For>
                 </g>
-                {/* 미끄러지는 점 뒤 짧은 꼬리 (#221) */}
-                <g>
-                  <For each={hist()!.tickers}>{(tk) => {
-                    const d = () => draw().get(tk);
-                    return <Show when={d()?.tail}>
-                      <line class={`gtail ${d()!.sig ? lvCls(d()!.lv) : "q"}`} x1={d()!.tail![0][0]} y1={d()!.tail![0][1]} x2={d()!.tail![1][0]} y2={d()!.tail![1][1]} />
-                    </Show>;
-                  }}</For>
-                </g>
                 <g>
                   <For each={hist()!.tickers}>{(tk) => {
                     const d = () => draw().get(tk);
@@ -627,14 +595,7 @@ export default function SignalMap(props: {
                         tabindex="0" role="button" aria-label={t("map.detail", { tk })}
                         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(tk); } }}>
                         <circle class="hit" cx={d()!.p[0]} cy={d()!.p[1]} r={Math.max(d()!.r, 11)} />
-                        {/* 강·급증 점의 은은한 맥박(CSS) · ×3 진입 순간 퍼지는 고리 한 번 (#221) */}
-                        <Show when={d()!.sig && !ps().reduced}>
-                          <circle class={`halo ${lvCls(d()!.lv)}`} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r + 3} style={{ "animation-delay": `${(phaseOf(tk) * -2.4).toFixed(2)}s` }} />
-                        </Show>
-                        <Show when={flash().has(tk) && !ps().reduced}>
-                          <circle class="ripple" cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r + 2} />
-                        </Show>
-                        <circle class={`pt ${lvCls(d()!.lv)}`} classList={{ q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel(), gl: !!d()!.tail }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r}>
+                        <circle class={`pt ${lvCls(d()!.lv)}`} classList={{ q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r}>
                           <title>{tk}{pulses().get(tk) ? t("map.pulse", { pct: pulses().get(tk)!.pct.toFixed(1) }) : ""}</title>
                         </circle>
                       </g>
@@ -679,7 +640,7 @@ export default function SignalMap(props: {
                   const c = () => counted(tk, it().m, it().ratio);
                   return (
                     <li>
-                      <button type="button" class={`pc lv-${it().level}`} classList={{ sel: sel() === tk, flash: flash().has(tk), "bump-up": bump().up.has(tk), "bump-dn": bump().down.has(tk) }} onClick={() => choose(tk)}>
+                      <button type="button" class={`pc lv-${it().level}`} classList={{ sel: sel() === tk, flash: flash().has(tk) }} onClick={() => choose(tk)}>
                         <span class="tk">{tk}</span>
                         <span class="x">×{c().ratio.toFixed(1)}</span>
                         <span class="nm">{inf()?.name ?? ""}</span>
