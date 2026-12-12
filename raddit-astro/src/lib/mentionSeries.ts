@@ -44,9 +44,16 @@ export interface MentionEstimate {
   until: number;
   /** 평일 장 마감 시각(초), 오름차순 */
   t: number[];
-  /** 그 마감 직전 24시간 보관소 언급 × ratio, 소수 1자리 */
-  m: number[];
+  /** 그 마감 직전 24시간 보관소 언급 × ratio, 소수 1자리. 그 24시간을 다 받지 못했으면 null(빈 칸) */
+  m: Array<number | null>;
+  /** 청크를 다 받고 보정까지 끝났는가(ready). false 면 받는 중 — 잠정 비율·상관, 못 받은 날은 빈 칸 */
+  complete: boolean;
 }
+
+/** backfill.py MIN_CORR — 받는 중(partial·pending)인 종목은 잠정 상관이 이 이상일 때만 그린다 */
+const BACKFILL_MIN_CORR = 0.6;
+/** backfill.py SUBS × KINDS(9 서브레딧 × 글·댓글) — 하루가 "다 받음"이려면 이만큼의 조합이 모두 그 시간을 덮어야 한다 */
+const BACKFILL_COMBOS = 18;
 
 export const MENTION_SERIES = {
   /** 응답 상한 — 1년이면 8,760 프레임 */
@@ -135,28 +142,48 @@ function readEstimate(db: DatabaseSync, ticker: string): MentionEstimate | null 
   const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mention_backfill'").get();
   if (!has) return null;
   const row = db.prepare(
-    "SELECT source, ratio, corr, est_from AS f, hist_start AS u FROM mention_backfill " +
-    "WHERE ticker = ? AND status = 'ready' AND ratio > 0 AND est_from IS NOT NULL AND hist_start IS NOT NULL",
-  ).get(ticker) as { source: string; ratio: number; corr: number; f: number; u: number } | undefined;
+    "SELECT source, status, ratio, corr, est_from AS f, hist_start AS u FROM mention_backfill " +
+    "WHERE ticker = ? AND ratio > 0 AND est_from IS NOT NULL AND hist_start IS NOT NULL " +
+    "AND (status = 'ready' OR (status IN ('partial', 'pending') AND corr >= ?))",
+  ).get(ticker, BACKFILL_MIN_CORR) as { source: string; status: string; ratio: number; corr: number; f: number; u: number } | undefined;
   if (!row) return null;
   const from = Number(row.f), until = Number(row.u), ratio = Number(row.ratio);
+  const complete = row.status === "ready";
+  const covered = complete ? () => true : chunkCoverage(db, ticker);
   const hours = new Map<number, number>();
   for (const r of db.prepare(
     "SELECT ts, SUM(n) AS n FROM mention_backfill_hour WHERE ticker = ? AND ts >= ? AND ts < ? GROUP BY ts",
   ).iterate(ticker, from, until) as Iterable<{ ts: number; n: number }>) hours.set(Number(r.ts), Number(r.n));
-  const est: MentionEstimate = { source: row.source, ratio, corr: Number(row.corr), until, t: [], m: [] };
+  const est: MentionEstimate = { source: row.source, ratio, corr: Number(row.corr), until, t: [], m: [], complete };
   for (let day = Math.floor(from / 86_400) * 86_400; day < until; day += 86_400) {
     const d = new Date(day * 1000);
     const wd = d.getUTCDay();
     if (wd === 0 || wd === 6) continue;
     const close = etCloseUtc(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
     if (close - 86_400 < from || close > until) continue;
+    est.t.push(close);
+    if (!covered(close - 86_400, close)) { est.m.push(null); continue; } // 못 받은 시간 — 0 이 아니라 빈 칸
     let sum = 0;
     for (let h = close - 86_400; h < close; h += 3600) sum += hours.get(h) ?? 0;
-    est.t.push(close);
     est.m.push(round1(sum * ratio));
   }
-  return est.t.length ? est : null;
+  return est.m.some(v => v != null) ? est : null;
+}
+
+/** 받은 청크(mention_backfill_chunk)로 [a, b) 를 모든 서브레딧·종류가 덮는지 — backfill.py coverage() 와 같은 규칙 */
+function chunkCoverage(db: DatabaseSync, ticker: string): (a: number, b: number) => boolean {
+  const spans = new Map<string, Array<[number, number]>>();
+  for (const r of db.prepare(
+    "SELECT sub, kind, after, before FROM mention_backfill_chunk WHERE ticker = ? ORDER BY sub, kind, after",
+  ).iterate(ticker) as Iterable<{ sub: string; kind: string; after: number; before: number }>) {
+    const key = `${r.sub}|${r.kind}`;
+    const lst = spans.get(key) ?? [];
+    const a = Number(r.after), b = Number(r.before);
+    if (lst.length && a <= lst[lst.length - 1][1]) lst[lst.length - 1][1] = Math.max(lst[lst.length - 1][1], b);
+    else lst.push([a, b]);
+    spans.set(key, lst);
+  }
+  return (a, b) => spans.size >= BACKFILL_COMBOS && [...spans.values()].every(lst => lst.some(([x, y]) => x <= a && b <= y));
 }
 
 // ── 캐시: 종목별 응답. 이력은 정시에 한 번 쌓이므로 최신 ts 가 같으면 그대로 쓴다. ──

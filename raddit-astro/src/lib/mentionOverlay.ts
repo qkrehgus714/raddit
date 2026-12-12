@@ -166,7 +166,7 @@ export function overlayReadable(range: string, n: number): boolean {
 }
 
 /** /api/mention-series 의 est 중 정렬에 쓰는 부분 (#199) */
-export interface MentionEstimateData { t: number[]; m: number[] }
+export interface MentionEstimateData { t: number[]; m: Array<number | null> }
 
 /**
  * 보관소 추정을 봉 시각에 맞춘다 (#199). 추정 시각은 평일 장 마감이라 실측과 같은 규칙(alignMentions)을

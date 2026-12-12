@@ -136,6 +136,7 @@ curl 'http://localhost:8000/rpc/reddit-posts?ticker=GME'
 python backfill.py                       # 상위 BACKFILL_TOP 종목
 python backfill.py --tickers GME NET     # 지정 종목만(순위 갱신 없이)
 python backfill.py --status              # 종목별 상태·비율·상관·받은 청크 수
+python backfill.py --calibrate-only      # 요청 없이 partial·pending 종목의 잠정 비율·상관(돌고 있는 백필과 같이 써도 됨)
 ```
 
 서버: `deploy/aws/raddit-backfill@.service`(oneshot, Nice 10, MemoryMax 128M) + `.timer`(매일 06:30 UTC).
