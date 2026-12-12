@@ -58,12 +58,16 @@ MIN_OVERLAP = 48        # 보정에 필요한 최소 정시 스냅샷 수
 MIN_CORR = 0.6          # 이 상관 미만이면 표시하지 않는다(시험: 일반 티커 0.77~0.98, NET 집계 0.36)
 SWITCH_RATIO = 0.3      # 집계 비율이 이보다 작으면 일반 단어 오탐 — 원문 방식으로 바꾼다(NET 0.08)
 DEFAULT_TOP = 30
+DEFAULT_SMALL = 70      # 상위 N 에 더해 받는 $5 미만 소형주 수(합계 약 100) — 소형주가 raddit 의 본래 관심사
+SMALL_PRICE = 5.0       # 소형주 기준가(마지막 시세)
 DEFAULT_INTERVAL = 2.0  # 초 — 요청 간 최소 간격(시험 1.5초, raddit-reddit 수집기와 나눠 쓰므로 여유)
 WIDE_DAYS = 28
 RAW_PAGE = 25           # 원문 페이지 크기 — 오래된 WSB 댓글은 limit 100 이면 서버 시간 초과(실측), 10~25 는 통과
 RAW_TRIES_422 = 2       # 원문 요청은 422 두 번이면 창을 나눈다
 RAW_MAX_ITEMS = 3000    # 원문 방식 창 하나의 건수 상한 — 넘으면 너무 흔한 단어(IT·YOU·ET)로 보고 포기
 TOO_COMMON_NOTE = "원문이 너무 흔한 단어"
+WORD_SKIP_NOTE = "일반 단어 소형주"   # 소형주 풀에서는 원문 방식(종목당 9~13시간)을 쓰지 않고 뺀다
+ZERO_RECHECK_WAIT = 2   # 초 — 합계 0 응답을 다시 볼 때 쉬는 시간(소형주는 창 대부분이 0 이라 10초면 종목당 30분 넘게 늘어난다)
 WSB_COMMENT_DAYS = 2
 RETRY_BASE_422 = 5      # 초 — 422 재시도 대기 5·10·20… (지수)
 RETRY_BASE_ERR = 10     # 초 — 네트워크·5xx 재시도 대기 10·20
@@ -79,6 +83,21 @@ WORD_TICKERS = frozenset({
     "CAT", "FUN", "GOOD", "BEST", "REAL", "CASH", "PLAY", "LIFE", "HOME", "NEWS", "TECH", "MOON",
     "NET", "CAN", "ARE", "FOR", "OUT", "SEE", "WELL", "HUGE", "LOW", "KEY", "PEAK", "RACE", "FAST",
 })
+
+# 소형주 풀에서 뺄 일반 영어 단어·약어 티커(대소문자 무시 집계로는 엉뚱한 글이 섞인다). 목록 밖이라도
+# 겹침 비율이 SWITCH_RATIO 미만이면 소형주는 원문으로 바꾸지 않고 같은 이유로 뺀다.
+SMALL_WORDS = frozenset({
+    "API", "CIA", "LOT", "RIG", "SOS", "MMA", "SOC", "WTI", "UP", "DC", "EU",
+    "LINK", "LOOP", "BULL", "HERE", "EDIT", "LIVE", "HOUR", "GROW", "SELF", "MOVE", "MARK", "BOLD",
+    "LUCK", "DARE", "MEDS", "PLUG", "HIVE", "KEEL", "STEM", "POET", "GOGO", "BEAM", "HOPE", "WISH",
+    "FREE", "SAVE", "SAFE", "RENT", "WORK", "TALK", "WAVE", "FAT", "BOX", "CARS", "GAME", "SHOP",
+    "TRIP", "DOG", "JOB", "LAND", "GOLD", "PAY", "HUT", "VERY", "BEST", "TRUE", "BOOM",
+})
+
+
+def word_like(ticker: str) -> bool:
+    """소형주 풀에서 뺄 단어형 티커 — 2글자 이하, 원문 방식 목록, 소형주 단어 목록."""
+    return len(ticker) <= 2 or ticker in WORD_TICKERS or ticker in SMALL_WORDS
 
 
 # ── 시간 ──
@@ -294,7 +313,7 @@ def fetch_agg(c: Client, ticker: str, sub: str, kind: str, a: int, b: int) -> di
         rows = _agg_rows(c.get(f"{kind}/search/aggregate", p))
         if not any(n for _, n in rows):
             # 정렬된 창의 0 은 대개 진짜 0 이지만, 시험에서 0 으로 잘못 온 응답이 있었다 — 한 번 더 본다
-            c.sleep(10)
+            c.sleep(ZERO_RECHECK_WAIT)
             rows = _agg_rows(c.get(f"{kind}/search/aggregate", p))
         out: dict[int, int] = {}
         for label, n in rows:
@@ -363,7 +382,8 @@ CREATE TABLE IF NOT EXISTS mention_backfill (
   est_from    INTEGER,                    -- 보관소 구간 시작(초)
   hist_start  INTEGER,                    -- ApeWisdom 이력 시작 날 자정(초) — 추정선은 이 전까지
   overlap_end INTEGER,                    -- 보정 구간 끝
-  cal_from    INTEGER,                    -- 보정 구간 시작(이력 시작, 늦게 상위에 든 종목은 처음 잡힌 날)
+  cal_from    INTEGER,
+  pool        TEXT,                       -- 'top'(언급 상위 N) | 'small'($5 미만 소형주)                    -- 보정 구간 시작(이력 시작, 늦게 상위에 든 종목은 처음 잡힌 날)
   note        TEXT,
   updated_at  INTEGER
 );
@@ -392,6 +412,8 @@ class Store:
         cols = {r["name"] for r in self.con.execute("PRAGMA table_info(mention_backfill)")}
         if "cal_from" not in cols:  # 2026-12-10 이전에 만든 테이블
             self.con.execute("ALTER TABLE mention_backfill ADD COLUMN cal_from INTEGER")
+        if "pool" not in cols:  # 2026-12-12 이전
+            self.con.execute("ALTER TABLE mention_backfill ADD COLUMN pool TEXT")
         self.con.commit()
 
     def hist_start(self) -> Optional[int]:
@@ -402,12 +424,16 @@ class Store:
         r = self.con.execute("SELECT MIN(ts) AS t FROM mention_snap WHERE ticker = ?", (ticker,)).fetchone()
         return None if r["t"] is None else int(r["t"]) // DAY * DAY
 
-    def ensure_ticker(self, ticker: str, method: str, rank: Optional[int]) -> None:
+    def ensure_ticker(self, ticker: str, method: str, rank: Optional[int], pool: Optional[str] = None) -> None:
+        """없으면 넣고, 있으면 순위·풀만 고친다. 상위 풀이 소형주 풀보다 우선(둘 다면 'top')."""
         with self.con:
             self.con.execute(
-                "INSERT INTO mention_backfill (ticker, source, method, status, rank, updated_at) VALUES (?,?,?,?,?,?) "
-                "ON CONFLICT(ticker) DO UPDATE SET rank = COALESCE(excluded.rank, mention_backfill.rank)",
-                (ticker, SOURCE, method, "pending", rank, int(time.time())))
+                "INSERT INTO mention_backfill (ticker, source, method, status, rank, pool, updated_at) "
+                "VALUES (?,?,?,?,?,?,?) "
+                "ON CONFLICT(ticker) DO UPDATE SET rank = COALESCE(excluded.rank, mention_backfill.rank), "
+                "pool = CASE WHEN mention_backfill.pool = 'top' OR excluded.pool IS NULL "
+                "THEN COALESCE(mention_backfill.pool, excluded.pool) ELSE excluded.pool END",
+                (ticker, SOURCE, method, "pending", rank, pool, int(time.time())))
 
     def ticker(self, ticker: str) -> Optional[dict]:
         r = self.con.execute("SELECT * FROM mention_backfill WHERE ticker = ?", (ticker,)).fetchone()
@@ -507,6 +533,58 @@ def select_top(store: Store, n: int, days: int = 7) -> list[str]:
     return out
 
 
+def select_small(store: Store, n: int, exclude: Iterable[str] = (), price: float = SMALL_PRICE,
+                 extra: Iterable[str] = ()) -> list[str]:
+    """언급 이력(mention_snap)에 나온 종목 중 시세 이력에서 한 번이라도 price 미만이던 소형주 n 개.
+
+    extra(운영자가 지정한 종목)를 맨 앞에 두고, 나머지는 신호 이벤트(signal_event)가 많은 순 → 이력 전체 언급 합.
+    단어형 티커(word_like)는 세지 않는다 — 대소문자 무시 집계로는 다른 뜻이 섞이고 원문 방식은 너무 느리다.
+    """
+    has = {r[0] for r in store.con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "quote_snap" not in has:
+        return []
+    sig = ("(SELECT COUNT(*) FROM signal_event e WHERE e.ticker = m.ticker)" if "signal_event" in has else "0")
+    rows = store.con.execute(f"""
+        WITH lp AS (SELECT ticker, MIN(price) AS price FROM quote_snap WHERE price > 0 GROUP BY ticker),
+        m AS (SELECT ticker, SUM(mentions) AS s FROM mention_snap GROUP BY ticker)
+        SELECT m.ticker AS ticker, {sig} AS sig, m.s AS s FROM m JOIN lp ON lp.ticker = m.ticker
+        WHERE lp.price < ? ORDER BY sig DESC, s DESC, m.ticker""", (price,))
+    skip = set(exclude)
+    out: list[str] = []
+    for t in [x.upper() for x in extra] + [row["ticker"] for row in rows]:
+        if t in skip or t in out or t in NOISE_TICKERS or word_like(t) or not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", t):
+            continue
+        out.append(t)
+        if len(out) >= n:
+            break
+    return out
+
+
+def queue_order(rows: list[dict]) -> list[str]:
+    """한 실행에서 받을 순서. 느린 원문 방식은 맨 뒤로 — 소형주가 그 뒤에서 하루씩 기다리지 않게.
+
+    0 이어받기(집계, 청크 일부 받음) · 1 소형주(집계) · 2 상위(집계) · 3 이미 ready(겹침 끝만 다시) · 4 원문
+    """
+    def key(r: dict) -> tuple:
+        if r["status"] == "ready":
+            g = 3
+        elif r["method"] == "raw":
+            g = 4
+        elif r.get("_chunks"):
+            g = 0
+        elif r.get("pool") == "small":
+            g = 1
+        else:
+            g = 2
+        return (g, r["rank"] is None, r["rank"] or 0, r["ticker"])
+    return [r["ticker"] for r in sorted(rows, key=key)]
+
+
+def _skipped(row: Optional[dict]) -> bool:
+    note = (row or {}).get("note") or ""
+    return bool(row) and row["status"] == "excluded" and note.startswith((TOO_COMMON_NOTE, WORD_SKIP_NOTE))
+
+
 def run_ticker(store: Store, c: Client, ticker: str, chunks: Iterable[tuple[str, str, int, int]],
                progress: Optional[Callable[[int, int], None]] = None) -> tuple[int, int]:
     """받지 않은(또는 끝이 늘어난) 창만 받는다. (받은 청크 수, 실패한 청크 수)."""
@@ -569,6 +647,11 @@ def calibrate(store: Store, ticker: str, snap_from: int, overlap_end: int) -> di
     rs = [y / x for x, y in zip(xs, ys) if x > 0]
     ratio = statistics.median(rs) if rs else float("nan")
     corr = _pearson(xs, ys)
+    if info.get("method") == "agg" and (not rs or ratio < SWITCH_RATIO) and info.get("pool") == "small":
+        # 소형주는 원문 방식(9~13시간)으로 바꾸지 않는다 — 단어형으로 보고 뺀다
+        store.update(ticker, status="excluded", ratio=None, corr=None, n_overlap=n,
+                     note=f"{WORD_SKIP_NOTE} — 집계 비율 {ratio:.2f} < {SWITCH_RATIO}")
+        return {"status": "excluded", "n": n, "ratio": ratio, "corr": corr}
     if info.get("method") == "agg" and (not rs or ratio < SWITCH_RATIO):
         store.reset(ticker, "raw")
         store.update(ticker, note=f"집계 비율 {ratio:.2f} < {SWITCH_RATIO} — 일반 단어 오탐으로 보고 원문 방식으로 다시")
@@ -581,11 +664,8 @@ def calibrate(store: Store, ticker: str, snap_from: int, overlap_end: int) -> di
     return {"status": status, "n": n, "ratio": ratio, "corr": corr}
 
 
-def _too_common(row: Optional[dict]) -> bool:
-    return bool(row) and row["status"] == "excluded" and (row.get("note") or "").startswith(TOO_COMMON_NOTE)
-
-
-def run(store: Store, c: Client, top: int, now: Optional[int] = None, tickers: Optional[list[str]] = None) -> dict:
+def run(store: Store, c: Client, top: int, now: Optional[int] = None, tickers: Optional[list[str]] = None,
+        small: int = 0, extra: Iterable[str] = ()) -> dict:
     """하루 한 번 실행 단위: 상위 목록 갱신 → 종목마다 남은 창 받기 → 보정."""
     now = int(now if now is not None else time.time())
     hs = store.hist_start()
@@ -598,11 +678,21 @@ def run(store: Store, c: Client, top: int, now: Optional[int] = None, tickers: O
         return {}
     picked = tickers or select_top(store, top)
     for rank, t in enumerate(picked, 1):
-        store.ensure_ticker(t, initial_method(t), rank if not tickers else None)
-    targets = picked if tickers else [r["ticker"] for r in store.tickers()]
+        store.ensure_ticker(t, initial_method(t), rank if not tickers else None, None if tickers else "top")
+    if not tickers and small > 0:
+        for i, t in enumerate(select_small(store, small, exclude=picked, extra=extra)):
+            store.ensure_ticker(t, initial_method(t), 100 + i, "small")
+    if tickers:
+        targets = picked
+    else:
+        rows = store.tickers()
+        for r in rows:
+            r["_chunks"] = store.con.execute("SELECT COUNT(*) AS n FROM mention_backfill_chunk WHERE ticker = ?",
+                                             (r["ticker"],)).fetchone()["n"]
+        targets = queue_order(rows)
     summary: dict[str, str] = {}
     for t in targets:
-        if _too_common(store.ticker(t)):
+        if _skipped(store.ticker(t)):
             summary[t] = "excluded"
             continue
         started = time.monotonic()
@@ -623,7 +713,7 @@ def run(store: Store, c: Client, top: int, now: Optional[int] = None, tickers: O
                     log.info("%s %d/%d 청크 (요청 누계 %d)", t, i, total, c.requests)
 
             ok, bad = run_ticker(store, c, t, chunks, progress)
-            if _too_common(store.ticker(t)):
+            if _skipped(store.ticker(t)):
                 summary[t] = "excluded"
                 break
             if bad:
@@ -647,7 +737,7 @@ def print_status(store: Store) -> None:
         by[r["status"]] = by.get(r["status"], 0) + 1
         n = store.con.execute("SELECT COUNT(*) AS n FROM mention_backfill_chunk WHERE ticker=?", (r["ticker"],)).fetchone()["n"]
         upd = datetime.fromtimestamp(r["updated_at"] or 0, timezone.utc).strftime("%m-%d %H:%MZ")
-        print(f"{r['rank'] or '-':>3} {r['ticker']:<6} {r['status']:<8} {r['method']:<3} 청크 {n:>3} "
+        print(f"{r['rank'] or '-':>3} {r['ticker']:<6} {(r.get('pool') or '-'):<5} {r['status']:<8} {r['method']:<3} 청크 {n:>3} "
               f"ratio={r['ratio']} corr={r['corr']} n={r['n_overlap']} {upd} {r['note'] or ''}")
     print("합계", by)
 
@@ -676,6 +766,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--db", default=os.environ.get("BACKFILL_DB_PATH") or os.environ.get("RADDIT_DB_PATH") or "./data/raddit.db")
     ap.add_argument("--top", type=int, default=int(os.environ.get("BACKFILL_TOP") or DEFAULT_TOP))
     ap.add_argument("--interval", type=float, default=float(os.environ.get("BACKFILL_INTERVAL") or DEFAULT_INTERVAL))
+    ap.add_argument("--small", type=int, default=int(os.environ.get("BACKFILL_SMALL") or DEFAULT_SMALL),
+                    help="$5 미만 소형주 몇 종목을 더 받을지(0 이면 안 받음)")
+    ap.add_argument("--extra", default=os.environ.get("BACKFILL_EXTRA") or "",
+                    help="소형주 풀 맨 앞에 넣을 종목(쉼표) — 가격 기준 밖이라도 꼭 받을 종목")
     ap.add_argument("--tickers", nargs="*")
     ap.add_argument("--status", action="store_true")
     a = ap.parse_args(argv)
@@ -687,7 +781,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     store = Store(a.db)
     t0 = time.monotonic()
     c = Client(interval=a.interval)
-    summary = run(store, c, a.top, tickers=[t.upper() for t in a.tickers] if a.tickers else None)
+    summary = run(store, c, a.top, tickers=[t.upper() for t in a.tickers] if a.tickers else None, small=a.small,
+                  extra=[x.strip() for x in a.extra.split(",") if x.strip()])
     log.info("끝: %s · 요청 %d · %.1f분", summary, c.requests, (time.monotonic() - t0) / 60)
     del lock
     return 0

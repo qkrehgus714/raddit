@@ -92,12 +92,17 @@ curl 'http://localhost:8000/rpc/reddit-posts?ticker=GME'
 
 ```
 [하루 1번, raddit-backfill@dev.timer]
- mention_snap 최근 7일 언급 합 상위 N → mention_backfill (종목·방식·상태·비율·상관)
+ mention_snap 최근 7일 언급 합 상위 N(pool=top)
+   + $5 미만 소형주 M(pool=small): 언급 이력에 나왔고 시세 이력에서 한 번이라도 $5 미만, 신호 많은 순 → 언급 합 순
+     단어형(2글자·IT·OPEN·HERE…)은 세지 않음, BACKFILL_EXTRA 종목은 맨 앞
+   → mention_backfill (종목·풀·방식·상태·비율·상관)
+ 받는 순서: 이어받기(집계) → 소형주 → 상위 → ready(겹침 끝만) → 원문 방식(종목당 9~13시간)은 맨 뒤
  종목마다 9개 서브레딧 × 글/댓글, 이력 시작 183일 전 ~ 보정 구간 28일 → mention_backfill_hour (실제 UTC 정시)
    보정 구간 = 이력 시작부터 28일. 그 뒤에 상위에 든 종목은 처음 잡힌 날부터 28일(사이 구간은 받지 않음)
  받은 창은 mention_backfill_chunk 에 기록 → 다음 실행은 건너뜀(재시작·멱등)
  겹침 구간: ApeWisdom 24시간 언급 vs 보관소 직전 24시간 합 → 비율(중앙값)·상관
    상관 ≥ 0.6 → ready(표시) · 미만 → excluded · 집계 비율 < 0.3 → 일반 단어 오탐, 원문 방식으로 다시
+     (소형주는 원문으로 바꾸지 않고 excluded "일반 단어 소형주")
 ```
 
 아카이브 함정(2026-12-09 시험 실측) — 코드가 처리한다:
@@ -123,6 +128,8 @@ curl 'http://localhost:8000/rpc/reddit-posts?ticker=GME'
 |---|---|---|
 | `RADDIT_DB_PATH` (`BACKFILL_DB_PATH`) | `./data/raddit.db` | `mention_snap`이 있는 이력 DB — 백필 테이블을 같은 파일에 만든다 |
 | `BACKFILL_TOP` | `30` | 상위 몇 종목 |
+| `BACKFILL_SMALL` | `70` | 더 받을 $5 미만 소형주 수(0 이면 안 받음) |
+| `BACKFILL_EXTRA` | – | 소형주 풀 맨 앞에 넣을 종목(쉼표, 예: `BYND`) |
 | `BACKFILL_INTERVAL` | `2.0` | 요청 간 최소 간격(초) |
 
 ```bash
