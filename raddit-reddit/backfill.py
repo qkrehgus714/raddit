@@ -664,6 +664,65 @@ def calibrate(store: Store, ticker: str, snap_from: int, overlap_end: int) -> di
     return {"status": status, "n": n, "ratio": ratio, "corr": corr}
 
 
+def coverage(store: Store, ticker: str) -> Callable[[int, int], bool]:
+    """받은 청크로 [a, b) 가 모든 서브레딧·종류(SUBS × KINDS)에서 다 받아졌는지 보는 함수."""
+    spans: dict[tuple[str, str], list[list[int]]] = {}
+    for r in store.con.execute("SELECT sub, kind, after, before FROM mention_backfill_chunk WHERE ticker = ? "
+                               "ORDER BY sub, kind, after", (ticker,)):
+        lst = spans.setdefault((r["sub"], r["kind"]), [])
+        if lst and r["after"] <= lst[-1][1]:
+            lst[-1][1] = max(lst[-1][1], r["before"])
+        else:
+            lst.append([r["after"], r["before"]])
+
+    def covered(a: int, b: int) -> bool:
+        for combo in ((sub, kind) for sub in SUBS for kind in KINDS):
+            if not any(x <= a and b <= y for x, y in spans.get(combo, ())):
+                return False
+        return True
+    return covered
+
+
+def calibrate_partial(store: Store, ticker: str, snap_from: int, overlap_end: int) -> dict:
+    """실패 청크가 남은 종목의 잠정 비율·상관 — 직전 24시간을 다 받은 스냅샷만 쓴다. 상태는 바꾸지 않는다.
+
+    웹은 상관이 MIN_CORR 이상이면 받은 구간만 점선으로 그린다(못 받은 날은 빈 칸). 원문 전환·제외 판단은
+    청크를 다 받은 뒤 calibrate 가 한다.
+    """
+    cov = coverage(store, ticker)
+    snaps = [(t, m) for t, m in store.snaps(ticker, snap_from, overlap_end) if cov(t - DAY, t)]
+    hours = store.hourly(ticker, snap_from - DAY, overlap_end)
+    xs = [float(sum(hours.get(t - 3600 * j, 0) for j in range(1, 25))) for t, _ in snaps]
+    ys = [float(m) for _, m in snaps]
+    n = len(xs)
+    rs = [y / x for x, y in zip(xs, ys) if x > 0]
+    if n < MIN_OVERLAP or not rs:
+        store.update(ticker, ratio=None, corr=None, n_overlap=n)
+        return {"n": n}
+    ratio, corr = statistics.median(rs), _pearson(xs, ys)
+    store.update(ticker, ratio=round(ratio, 4), corr=None if math.isnan(corr) else round(corr, 4), n_overlap=n)
+    return {"n": n, "ratio": ratio, "corr": corr}
+
+
+def calibrate_only(store: Store, now: Optional[int] = None) -> dict:
+    """요청 없이 잠정 보정만 — 실패 청크가 남았거나 받는 중인 종목(partial·pending, 청크 있음)."""
+    now = int(now if now is not None else time.time())
+    hs = store.hist_start()
+    out: dict[str, dict] = {}
+    if hs is None:
+        return out
+    for r in store.tickers():
+        if r["status"] not in ("partial", "pending") or r.get("est_from") is None:
+            continue
+        if not store.con.execute("SELECT 1 FROM mention_backfill_chunk WHERE ticker = ? LIMIT 1", (r["ticker"],)).fetchone():
+            continue
+        _, snap_from, overlap_end = cal_window(store, r["ticker"], hs, now)
+        if r.get("overlap_end"):
+            overlap_end = min(overlap_end, int(r["overlap_end"]))  # 지난 실행이 받은 끝까지만
+        out[r["ticker"]] = calibrate_partial(store, r["ticker"], snap_from, overlap_end)
+    return out
+
+
 def run(store: Store, c: Client, top: int, now: Optional[int] = None, tickers: Optional[list[str]] = None,
         small: int = 0, extra: Iterable[str] = ()) -> dict:
     """하루 한 번 실행 단위: 상위 목록 갱신 → 종목마다 남은 창 받기 → 보정."""
@@ -718,6 +777,7 @@ def run(store: Store, c: Client, top: int, now: Optional[int] = None, tickers: O
                 break
             if bad:
                 store.update(t, status="partial", note=f"실패 청크 {bad} — 다음 실행에서 다시")
+                calibrate_partial(store, t, snap_from, overlap_end)
                 summary[t] = "partial"
                 break
             res = calibrate(store, t, snap_from, overlap_end)
@@ -772,10 +832,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="소형주 풀 맨 앞에 넣을 종목(쉼표) — 가격 기준 밖이라도 꼭 받을 종목")
     ap.add_argument("--tickers", nargs="*")
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--calibrate-only", action="store_true",
+                    help="요청 없이 partial·pending 종목의 잠정 비율·상관만 다시 낸다(돌고 있는 백필과 같이 써도 된다)")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
     if a.status:
         print_status(Store(a.db))
+        return 0
+    if a.calibrate_only:  # 네트워크 없음 — 잠금 없이(돌고 있는 백필과 함께) 쓸 수 있다
+        for t, r in calibrate_only(Store(a.db)).items():
+            log.info("%s 잠정 n=%s ratio=%s corr=%s", t, r.get("n"), r.get("ratio"), r.get("corr"))
         return 0
     lock = _lock(a.db)  # WAL·스키마 초기화보다 먼저
     store = Store(a.db)

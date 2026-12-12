@@ -96,7 +96,9 @@ CREATE TABLE IF NOT EXISTS mention_backfill (ticker TEXT PRIMARY KEY, source TEX
   method TEXT NOT NULL, status TEXT NOT NULL, rank INTEGER, ratio REAL, corr REAL, n_overlap INTEGER,
   est_from INTEGER, hist_start INTEGER, overlap_end INTEGER, note TEXT, updated_at INTEGER);
 CREATE TABLE IF NOT EXISTS mention_backfill_hour (ticker TEXT NOT NULL, sub TEXT NOT NULL, kind TEXT NOT NULL,
-  ts INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (ticker, sub, kind, ts)) WITHOUT ROWID;`;
+  ts INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (ticker, sub, kind, ts)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mention_backfill_chunk (ticker TEXT NOT NULL, sub TEXT NOT NULL, kind TEXT NOT NULL,
+  after INTEGER NOT NULL, before INTEGER NOT NULL, done_at INTEGER NOT NULL, PRIMARY KEY (ticker, sub, kind, after)) WITHOUT ROWID;`;
 
 describe("buildMentionSeries — 보관소 추정(est)", () => {
   // 이력 시작 12-04(금) 00:00 UTC, 보관소 11-30(월) ~ 12-04
@@ -161,6 +163,46 @@ describe("buildMentionSeries — 보관소 추정(est)", () => {
     expect(est?.m).toEqual([12, 12, 12]); // 24 × 1 × 0.5 — 초기화 전 자료 그대로
     expect(a.prepare("SELECT status FROM mention_backfill").get()).toEqual({ status: "pending" }); // 트랜잭션은 닫혔다
     a.close(); writer.close();
+  });
+
+  // 받는 중(partial·pending) — 9 서브레딧 × 글·댓글 = 18 조합의 받은 청크
+  const SUBS = ["wallstreetbets", "stocks", "options", "WallStreetbetsELITE", "Wallstreetbetsnew", "SPACs", "investing", "Daytrading", "pennystocks"];
+  function seedChunks(db: ReturnType<typeof getDb>, skip?: { sub: string; kind: string; day: number }) {
+    const ins = db!.prepare("INSERT INTO mention_backfill_chunk VALUES ('AAA', ?, ?, ?, ?, 0)");
+    for (const sub of SUBS) for (const kind of ["comments", "posts"]) for (let d = FROM; d < HS; d += D) {
+      if (skip && skip.sub === sub && skip.kind === kind && skip.day === d) continue;
+      ins.run(sub, kind, d, d + D);
+    }
+  }
+
+  it("받는 중(partial)이어도 잠정 상관이 0.6 이상이면 그리고, 못 받은 날은 0 이 아니라 null", () => {
+    const db = seedBackfill("partial");
+    seedChunks(db, { sub: "stocks", kind: "posts", day: Date.UTC(2026, 11, 2) / 1000 });
+    const s = buildMentionSeries(db, "AAA");
+    expect(s.est?.complete).toBe(false);
+    expect(s.est!.t).toEqual([close(1), close(2), close(3)]);
+    // 12-02 21:00 마감의 직전 24시간(12-01 21:00~12-02 21:00)과 12-03 마감(12-02 21:00~)이 못 받은 12-02 에 걸친다
+    expect(s.est!.m).toEqual([36, null, null]);
+  });
+
+  it("받는 중이라도 잠정 상관이 낮거나 비율이 없으면 그리지 않는다", () => {
+    const db = seedBackfill("partial");
+    seedChunks(db);
+    db.prepare("UPDATE mention_backfill SET corr = 0.4").run();
+    expect(buildMentionSeries(db, "AAA").est).toBeNull();
+    db.prepare("UPDATE mention_backfill SET corr = 0.9, ratio = NULL").run();
+    expect(buildMentionSeries(db, "AAA").est).toBeNull();
+  });
+
+  it("조합 하나라도 청크가 전혀 없으면 그 구간은 모두 빈 칸 → est 없음", () => {
+    const db = seedBackfill("pending");
+    seedChunks(db);
+    db.prepare("DELETE FROM mention_backfill_chunk WHERE sub = 'pennystocks' AND kind = 'posts'").run();
+    expect(buildMentionSeries(db, "AAA").est).toBeNull();
+  });
+
+  it("ready 는 청크 기록 없이도 complete", () => {
+    expect(buildMentionSeries(seedBackfill("ready"), "AAA").est?.complete).toBe(true);
   });
 
   it("새 스냅샷이 없어도 백필 보정이 끝나면 캐시를 다시 계산한다", () => {

@@ -236,7 +236,7 @@ export default function Dashboard(props: { lang: Lang }) {
   let mentionSince: number | null = null;
   /** 받은 언급 이력. err=true 는 조회 실패 — 정상적인 빈 이력("이력 없는 종목")과 구분한다 */
   /** est: 이력 시작 전 보관소 추정 (#199) — 백필·보정을 통과한 종목만 */
-  type MentionEst = MentionEstimateData & { ratio: number; corr: number; until: number };
+  type MentionEst = MentionEstimateData & { ratio: number; corr: number; until: number; complete?: boolean };
   let mentionData: { ticker: string; data: MentionSeriesData & { since: number | null; est?: MentionEst | null } | null; err: boolean; at: number } | null = null;
   /** 신호 탭에서 자동으로 고른 범위인 종목 — 이력 길이를 받은 뒤 보정한다. 사용자가 범위를 누르면 비운다. */
   let autoRangeTicker: string | null = null;
@@ -808,6 +808,7 @@ export default function Dashboard(props: { lang: Lang }) {
     setMenDrawn(true);
     const estNote = estVals.length && md.est
       ? t("men.estNote", { until: fmtMd(md.est.until), ratio: md.est.ratio.toFixed(2), corr: md.est.corr.toFixed(2) })
+        + (md.est.complete === false ? t("men.estPartial") : "")
       : "";
     setMentionNote((data.range === "min" ? t("men.since", { since }) : t("men.sinceClose", { since })) + estNote);
   }
