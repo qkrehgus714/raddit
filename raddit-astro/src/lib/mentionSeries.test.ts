@@ -7,6 +7,7 @@ import { closeDb, getDb } from "./db";
 import { saveMentionSnap } from "./history";
 import { buildMentionHistory } from "./mentionHistory";
 import { _resetMentionSeriesCache, buildEstimate, buildMentionSeries, getMentionSeries } from "./mentionSeries";
+import { _resetMarketFactorCache } from "./marketFactors";
 import type { MentionItem } from "./upstream";
 
 const H = 3600, D = 86_400;
@@ -19,6 +20,7 @@ beforeEach(() => {
   process.env.RADDIT_DB_PATH = ":memory:";
   closeDb();
   _resetMentionSeriesCache();
+  _resetMarketFactorCache();
 });
 afterEach(() => {
   closeDb();
@@ -32,6 +34,15 @@ function seed(hours: number, f: (i: number) => MentionItem[]) {
 }
 
 describe("buildMentionSeries", () => {
+  it("평소는 그 시각 시장 배수를 곱한 값 (B2) — 지도와 같은 평소", () => {
+    const hours = 24 * 9;
+    const crowd = (m: number) => Array.from({ length: 12 }, (_, k) => it_(`C${k}`, m, m));
+    const db = seed(hours, i => crowd(i === hours - 1 ? 28 : 8));
+    const s = buildMentionSeries(db, "C0");
+    expect(s.b[s.b.length - 2]).toBeCloseTo(8, 0);
+    expect(s.b[s.b.length - 1]).toBeCloseTo(24, 0);
+  });
+
   it("마지막 정시 스냅샷의 레딧 순위를 rank 로 준다 (B1)", () => {
     const db = seed(3, i => [it_("AAA", 6, 2, 7 + i)]);
     expect(buildMentionSeries(db, "AAA").rank).toBe(9);

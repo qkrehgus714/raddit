@@ -19,6 +19,7 @@ import { checkNews, etDay, isMarketWindow, marketSession, SPIKE } from "./spike"
 import type { MarketSession } from "./spike";
 import { getDaily, peekFinraShortMap } from "./services";
 import { WORD_TICKERS } from "./wordTickers";
+import { marketFactor } from "./marketFactor";
 import { kstTime } from "./tz";
 
 // ── 튜닝 상수 — 임계값 조정은 여기서만 (설계 §4·§5, 결정 D1~D10) ──
@@ -143,6 +144,23 @@ export function pickBaseline(
     return { value: table.byTicker.get(ticker) ?? 0, src: "7d" };
   }
   return { value: mentions24hAgo ?? 0, src: "24h" };
+}
+
+/**
+ * 시장 보정 평소 (B2) — 평소 × 그 시각 시장 배수(전체 종목 배수의 중앙값, marketFactor.ts).
+ * 이렇게 두면 배수·차이·히스테리시스·지도·상세가 모두 "시장 대비"로 맞는다.
+ */
+export function adjustedBaseline(
+  table: BaselineTable | null, ticker: string, mentions24hAgo: number | null | undefined, factor: number,
+): { value: number; src: BaselineSrc } {
+  const b = pickBaseline(table, ticker, mentions24hAgo);
+  return { value: b.value * factor, src: b.src };
+}
+
+/** 이번 회차 언급 목록의 시장 배수 */
+export function liveMarketFactor(mentions: MentionItem[], table: BaselineTable | null): number {
+  return marketFactor(mentions.filter(it => !SIGNAL.NOISE_TICKERS.has(it.ticker))
+    .map(it => [it.mentions, pickBaseline(table, it.ticker, it.mentions_24h_ago).value] as const), SIGNAL.K);
 }
 
 /**
@@ -320,7 +338,11 @@ export interface SignalsPayload {
   /** ET 벽시계 기준 현재 세션 (23/5). 야간 가격은 참고용이라 화면에 구분해 보여 준다. */
   session: MarketSession;
   /** days: 기준선에 실제로 쌓인 일수 — 라벨은 "7일"이 아니라 이 값으로 쓴다(최대 6, 최근 24시간 제외). */
-  baseline: { mode: "7d" | "24h" | "mixed"; snap_count: number; days: number; coverage_7d: number };
+  baseline: {
+    mode: "7d" | "24h" | "mixed"; snap_count: number; days: number; coverage_7d: number;
+    /** 시장 배수 (B2) — 평소에 곱한 값. 1 이면 보정 없음 */
+    market_factor: number;
+  };
   persisted: boolean;             // signal_event 를 저장할 수 있는지 (DB 유무)
   items: SignalItem[];
   unrelated: UnrelatedItem[];
@@ -436,7 +458,7 @@ async function realUnrelatedSource(ctx: UnrelatedCtx): Promise<UnrelatedItem[]> 
   }
   return pickUnrelated(poolCache.rows, {
     mentions: new Map([...ctx.mentions].map(([t, m]) => [t, m.mentions])),
-    baseline: (t) => pickBaseline(ctx.table, t, ctx.mentions.get(t)?.mentions_24h_ago),
+    baseline: (t) => adjustedBaseline(ctx.table, t, ctx.mentions.get(t)?.mentions_24h_ago, ctx.factor ?? 1),
     signalTickers: ctx.signalTickers,
     nowSec: ctx.nowSec,
   }).slice(0, SCREENER.MAX_ITEMS);
@@ -506,11 +528,12 @@ const LV_CHAR: Record<Level, string> = { strong: "s", surge: "u", watch: "w" };
 
 function setLive(
   mentions: MentionItem[], table: BaselineTable | null, levelOf: (t: string, M: number, B: number) => Level | null, nowSec: number,
+  factor: number,
 ): void {
   const rows = new Map<string, [number, number, number | null, string]>();
   mentions.forEach((it, i) => {
     if (rows.size >= LIVE_MAX || SIGNAL.NOISE_TICKERS.has(it.ticker)) return;
-    const b = pickBaseline(table, it.ticker, it.mentions_24h_ago).value;
+    const b = adjustedBaseline(table, it.ticker, it.mentions_24h_ago, factor).value;
     const lv = levelOf(it.ticker, it.mentions, b);
     if (it.mentions < 3 && !lv) return;
     rows.set(it.ticker, [it.mentions, Math.round(b * 10) / 10, i + 1, lv ? LV_CHAR[lv] : "-"]);
@@ -528,7 +551,8 @@ export async function refreshLive(deps: SignalDeps = depsOverride ?? REAL, nowMs
   const mentions = dedupe(await deps.fetchMentions());
   const table = deps.baseline(nowMs);
   setLive(mentions, table, (t, M, B) => holdLevel(states.get(t)?.level ?? null,
-    judgeSurge(M, B, { wordTicker: SIGNAL.WORD_TICKERS.has(t) }), M, B), Math.floor(nowMs / 1000));
+    judgeSurge(M, B, { wordTicker: SIGNAL.WORD_TICKERS.has(t) }), M, B), Math.floor(nowMs / 1000),
+    liveMarketFactor(mentions, table));
 }
 
 /** 요청한 종목 + 지금 신호·관찰인 종목. 계산 전이면 빈 결과. */
@@ -550,6 +574,8 @@ export interface UnrelatedCtx {
   /** 이번 회차 신호 목록에 든 종목 — 레딧 무관에서 뺀다 */
   signalTickers: Set<string>;
   table: BaselineTable | null;
+  /** 시장 배수 (B2) — 없으면 1 */
+  factor?: number;
 }
 
 export function setUnrelatedSource(fn: typeof unrelatedSource): void {
@@ -642,6 +668,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   const nowSec = Math.floor(nowMs / 1000);
   const mentions = dedupe(await deps.fetchMentions());
   const table = deps.baseline(nowMs);
+  const factor = liveMarketFactor(mentions, table);
 
   // 가속 링버퍼
   // 판정 후보가 될 수 있는 종목(M ≥ 3)만 담는다 — 840종목 × 2시간을 다 들고 있을 필요가 없다
@@ -655,7 +682,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
     if (SIGNAL.NOISE_TICKERS.has(it.ticker)) return;
     const prev = states.get(it.ticker)?.level ?? null;
     if (it.mentions < SIGNAL.LEVELS.watch.minM * SIGNAL.HOLD_M_FRAC && !prev) return;
-    const base = pickBaseline(table, it.ticker, it.mentions_24h_ago);
+    const base = adjustedBaseline(table, it.ticker, it.mentions_24h_ago, factor);
     const v = judgeSurge(it.mentions, base.value, { wordTicker: SIGNAL.WORD_TICKERS.has(it.ticker) });
     const level = holdLevel(prev, v, it.mentions, base.value);
     if (level) cands.push({ it, rank: i + 1, base, v, level });
@@ -665,7 +692,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
 
   // 지도 실시간 점 (#174 후속) — 판정과 같은 평소·등급을 그대로 남긴다
   const lvOf = new Map(cands.map(c => [c.it.ticker, c.level]));
-  setLive(mentions, table, t => lvOf.get(t) ?? null, nowSec);
+  setLive(mentions, table, t => lvOf.get(t) ?? null, nowSec, factor);
 
   // 2) 후보만 시세 (v7 배치) + 5일 변화 (일봉 10분 캐시)
   const quotes = cands.length ? await deps.fetchQuotes([...candTickers]) : new Map<string, SpikeQuote>();
@@ -733,7 +760,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   if (unrelatedSource) {
     try {
       unrelated = await unrelatedSource({
-        nowSec, table, signalTickers: new Set(items.map(i => i.ticker)),
+        nowSec, table, factor, signalTickers: new Set(items.map(i => i.ticker)),
         mentions: new Map(mentions.map(m => [m.ticker, m])),
       });
     } catch (e) {
@@ -772,6 +799,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
       snap_count: table?.snapCount ?? 0,
       days: baselineDays(table?.snapCount ?? 0),
       coverage_7d: items.length ? round2(sevenD / items.length) : 0,
+      market_factor: round2(factor),
     },
     persisted: db != null,
     items, unrelated, events,

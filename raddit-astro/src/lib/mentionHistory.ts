@@ -16,6 +16,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { SIGNAL, baselineWindow, holdLevel, judgeSurge, type Level } from "./signals";
+import { marketFactors } from "./marketFactors";
 
 export interface MentionHistory {
   /** 시간 스냅샷 ts(초), 오름차순 */
@@ -99,7 +100,10 @@ export function buildMentionHistory(
   const bArr = new Map<string, Array<number | null>>();
   for (const t of cand) bArr.set(t, Array(N).fill(null));
   const baseline: Array<["7d" | "24h", number]> = [];
+  // 시장 보정 (B2): 평소 × 그 시각 시장 배수 — 실시간 판정·상세 언급선과 같은 값
+  const factors = marketFactors(db);
   frames.forEach((ts, i) => {
+    const f = factors.get(ts) ?? 1;
     const [from, to] = baselineWindow(ts);
     const n = Number((cntStmt.get(from, to) as { n: number }).n);
     const use7d = n >= SIGNAL.MIN_BASELINE_SNAPS;
@@ -108,7 +112,7 @@ export function buildMentionHistory(
     if (use7d) for (const s of sumStmt.all(from, to, ...cand) as Array<{ ticker: string; s: number }>) sums.set(s.ticker, Number(s.s));
     for (const t of cand) {
       if (mArr.get(t)![i] == null) continue;
-      bArr.get(t)![i] = use7d ? (sums.get(t) ?? 0) / n : (m24.get(t)![i] ?? 0);
+      bArr.get(t)![i] = (use7d ? (sums.get(t) ?? 0) / n : (m24.get(t)![i] ?? 0)) * f;
     }
   });
 

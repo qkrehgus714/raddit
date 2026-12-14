@@ -13,6 +13,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { SIGNAL, baselineWindow } from "./signals";
 import { etCloseUtc } from "./mentionOverlay";
+import { marketFactors } from "./marketFactors";
 
 export interface MentionSeries {
   ticker: string;
@@ -108,6 +109,8 @@ export function buildMentionSeries(db: DatabaseSync, ticker: string, opts: { day
   for (let i = 0; i < stamps.length; i++) pre[i + 1] = pre[i] + (mAt[i] ?? 0);
 
   const out = empty(tk);
+  // 시장 보정 (B2): 평소 × 그 시각 시장 배수 — 지도·신호와 같은 평소
+  const factors = marketFactors(db);
   for (let i = lowerBound(stamps, first); i < stamps.length; i++) {
     const ts = stamps[i];
     const m = mAt[i];
@@ -118,7 +121,7 @@ export function buildMentionSeries(db: DatabaseSync, ticker: string, opts: { day
     const a = lowerBound(stamps, from), z = lowerBound(stamps, to);
     const n = z - a;
     const b = n >= SIGNAL.MIN_BASELINE_SNAPS ? (pre[z] - pre[a]) / n : (m24At[i] ?? 0);
-    out.b.push(round1(b));
+    out.b.push(round1(b * (factors.get(ts) ?? 1)));
   }
   out.since = out.t[0] ?? null;
   const rk = db.prepare("SELECT rank FROM mention_snap WHERE ticker = ? AND ts = ?").get(tk, last) as { rank: number } | undefined;
