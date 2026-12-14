@@ -80,7 +80,7 @@ const description = translate(lang, "page.description");
     --up: #11a85a; --up-soft: #dff5e8;
     --down: #e2364b; --down-soft: #ffe3e7;
     --bar: #d6d0c2; --chip-warn-bg: #f5efe2; --chip-warn-ink: #8a6d1f;
-    --ma-slow: #7a5ccc;
+    --ma-slow: #2f6fc4;
     --night: #1c1a14; --night-soft: #efebe2;
     /* 레딧 언급 겹침(#187) — 차트 캔버스에 그대로 넘기므로 hex(알파 포함) */
     --mention: #a06b0a; --mention-b: #5c574bb3; --mention-k: #8f3a0ab3;
@@ -102,7 +102,7 @@ const description = translate(lang, "page.description");
       --accent-soft: #3a2f16; --hot-soft: #3a2218; --watch: #ffc531;
       --up: #3ed688; --up-soft: #133325; --down: #ff6478; --down-soft: #3a1a22;
       --bar: #4a4335; --chip-warn-bg: #2e2716; --chip-warn-ink: #cfa54a;
-      --ma-slow: #a58fe0;
+      --ma-slow: #6aa3ec;
       --night: #ece7db; --night-soft: #2c271d;
       --mention: #c08718; --mention-b: #b0a893b3; --mention-k: #e0763ab3;
       --dot: #ffffff10;
@@ -234,6 +234,9 @@ const description = translate(lang, "page.description");
   .flt label { display: inline-flex; flex-direction: column; gap: 3px; min-width: 0; }
   .flt .lab { font: 500 11px var(--mono); color: var(--ink-2); text-transform: uppercase; margin-left: 4px; }
   .flt select { min-width: 0; max-width: 100%; }
+  /* 넓은 화면: 시트 껍데기는 없는 셈 — 필터가 지금처럼 한 줄에 놓인다. 휴대폰에서만 버튼·시트가 된다 (감사 D3) */
+  .flt-sheet { display: contents; }
+  .flt .flt-btn, .flt-back, .flt-sheet-hd { display: none; }
   .sortrow { display: inline-flex; gap: 6px; }
   .sortrow .dir { width: 40px; padding: 7px 0; font: 800 16px/1 var(--f); background: var(--yel); color: #1d1533; box-shadow: var(--sh-s); }
   .seg { display: inline-flex; border: 2px solid var(--bd); border-radius: 99px; overflow: hidden; background: var(--card); }
@@ -476,6 +479,7 @@ const description = translate(lang, "page.description");
     padding: 10px 18px; font: 800 18px var(--f); display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; justify-content: center; pointer-events: none; max-width: calc(100vw - 24px); }
   .toast small { font: 500 12px var(--mono); opacity: .92; }
   .toast.show { transform: translate(-50%, 0); visibility: visible; }
+  @media (prefers-reduced-motion: no-preference) { .flt-sheet { transition: transform .22s ease-out, visibility .22s; } }
   @media (prefers-reduced-motion: no-preference) { .toast { transition: transform .34s cubic-bezier(.3,1.5,.5,1), visibility .34s; } }
 
   /* ── 상세 ── */
@@ -511,7 +515,12 @@ const description = translate(lang, "page.description");
   .men-legend .sw { display: inline-block; width: 16px; height: 0; border-top: 3px solid var(--mention); }
   .men-legend .sw.b { border-top: 2px dashed var(--mention-b); }
   .men-legend .sw.k { border-top: 3px dotted var(--mention-k); }
-  .men-legend .sw.e { border-top: 3px dotted var(--mention); }
+  .men-legend .sw.e { border-top: 2px dotted color-mix(in srgb, var(--mention) 40%, transparent); }
+  .men-legend .sw.ma20 { border-top: 2px solid var(--accent); }
+  .men-legend .sw.ma50 { border-top: 2px solid var(--ma-slow); }
+  .men-legend .sw.bb { border-top: 1px solid var(--ink-3); }
+  .div-sw { font-style: normal; font-size: 10px; letter-spacing: -1px; color: var(--ink-3); }
+  .px-legend { margin-bottom: 2px; }
   .men-note { flex-basis: 100%; color: var(--ink-3); font-weight: 500; }
   .men-switch { margin-left: 4px; padding: 2px 10px; border-radius: 99px; font-size: 12px; color: var(--pur-ink); background: var(--accent-soft); }
   .chart-meta, .dlg-status { font: 500 11.5px var(--mono); color: var(--ink-3); margin-top: 6px; }
@@ -593,22 +602,38 @@ const description = translate(lang, "page.description");
     .logo { font-size: 24px; } .flame { width: 32px; height: 32px; }
     .hd { grid-template-columns: minmax(0, 1fr); gap: 12px; }
     .ctl { justify-content: flex-start; }
-    .meter { padding: 8px 12px 8px 8px; gap: 10px; }
-    .meter svg { width: 96px; height: 54px; }
-    .meter .val { font-size: 26px; }
+    .snd-l { display: none; }
+    /* 계기판은 한 줄로 (감사 D3) — 작은 게이지 + 숫자 + 스캔 수 */
+    .meter { padding: 5px 12px 5px 8px; gap: 8px; border-radius: 12px; }
+    .meter svg { width: 40px; height: 23px; }
+    .meter .mt { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+    .meter .val { font-size: 19px; }
+    .meter .lbl { font-size: 11px; }
+    .meter .lbl:last-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .tabs { gap: 8px; flex-wrap: nowrap; overflow-x: auto; padding: 2px 4px 8px; margin: 16px -4px 12px; scrollbar-width: none; }
     .tabs button { padding: 8px 12px; font-size: 14px; }
     .cycle { bottom: 0; }
-    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-    .stats .stat:first-child { grid-column: 1 / -1; }
+    /* 요약 타일은 가로로 넘기는 한 줄 (감사 D3) */
+    .stats { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x proximity; scroll-padding-inline: 16px; scrollbar-width: none; margin: 0 -16px 14px; padding: 0 16px 4px; }
+    .stats::-webkit-scrollbar { display: none; }
+    .stats .stat { flex: 0 0 58%; scroll-snap-align: start; padding: 7px 10px; }
     .stat b { font-size: 19px; }
     .head h2 { font-size: 21px; }
-    .hint { margin-left: 0; }
-    .flt > label { flex: 1 1 40%; }
+    .hint { display: none; }
+    /* 필터 다섯 개는 버튼 하나 → 아래 시트 (감사 D3). 검색칸은 맨 앞에 그대로 */
+    .flt.ent { animation: none; } /* 등장 애니메이션의 transform 이 position:fixed 시트를 .flt 안에 가둔다 */
+    .search { flex-basis: 100%; order: -1; }
+    .flt .flt-btn { display: inline-flex; flex: 1 1 auto; min-width: 0; justify-content: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .flt-back { display: block; position: fixed; inset: 0; z-index: 59; background: #0008; }
+    .flt-sheet { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+      max-height: 80vh; overflow-y: auto; background: var(--card); border-top: 2px solid var(--bd); border-radius: 18px 18px 0 0; padding: 14px 16px 20px;
+      transform: translateY(105%); visibility: hidden; }
+    .flt-sheet.open { transform: none; visibility: visible; }
+    .flt-sheet-hd { display: flex; flex-basis: 100%; align-items: center; justify-content: space-between; font: 800 17px var(--f); }
+    .flt-sheet > label { flex: 1 1 40%; }
     .flt label select { width: 100%; }
     .flt .sortc { flex-basis: 100%; }
     .sortrow select { flex: 1; }
-    .search { flex-basis: 100%; }
     .lb { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; padding: 12px; }
     .medal { width: 40px; height: 40px; font-size: 17px; border-radius: 12px; }
     .who b { font-size: 19px; }
