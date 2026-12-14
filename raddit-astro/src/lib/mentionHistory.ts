@@ -33,11 +33,17 @@ export interface MentionHistory {
   /** 프레임별 등급 한 글자: s=강 u=급증 w=관찰 -=없음 */
   lv: Record<string, string>;
   K: number;
+  /** tickers 중 $5 미만(이력 창 안 마지막 저장 가격) — 지도 '소형주만' 보기용 (F1) */
+  small?: string[];
 }
 
 export const HISTORY_MAP = {
   FRAMES: 72,
   MAX_TICKERS: 60,
+  /** 상한 중 $5 미만 종목에 남겨 두는 자리 (F1) — 언급 수로만 자르면 대형주·ETF 가 다 차지한다 */
+  SMALL_SLOTS: 20,
+  /** 소형주 기준 가격 — 언급 순위 탭 기본 필터와 같은 선 */
+  SMALL_PRICE: 5,
   /** 72시간 중 최대 언급이 이 아래인 종목은 그리지 않는다 (관찰 하한 = 5) */
   MIN_PEAK: SIGNAL.LEVELS.watch.minM,
 } as const;
@@ -45,7 +51,7 @@ export const HISTORY_MAP = {
 const LV_CODE: Record<Level, string> = { strong: "s", surge: "u", watch: "w" };
 
 export function emptyHistory(): MentionHistory {
-  return { frames: [], baseline: [], tickers: [], m: {}, b: {}, r: {}, lv: {}, K: SIGNAL.K };
+  return { frames: [], baseline: [], tickers: [], m: {}, b: {}, r: {}, lv: {}, K: SIGNAL.K, small: [] };
 }
 
 const round1 = (v: number) => Math.round(v * 10) / 10;
@@ -131,17 +137,40 @@ export function buildMentionHistory(
     lvStr.set(t, s);
   }
 
-  // 5) 상한 — 한 번이라도 신호(관찰 포함)였던 종목 먼저, 다음은 최대 언급 순
+  // 5) 상한 — $5 미만 종목에 SMALL_SLOTS 자리를 먼저 남기고(창 안 최대 배수 순, F1),
+  //    나머지는 한 번이라도 신호(관찰 포함)였던 종목 먼저, 다음은 최대 언급 순
   const peakOf = new Map(peaks.map(p => [p.ticker, Number(p.peak)]));
   const signalled = (t: string) => /[suw]/.test(lvStr.get(t)!);
-  const tickers = [...cand].sort((a, b) =>
+  const priceRows = db.prepare(
+    `SELECT ticker, price, MAX(ts) AS t FROM quote_snap WHERE ts >= ? AND ts <= ? AND ticker IN (${ph}) GROUP BY ticker`,
+  ).all(first, last, ...cand) as Array<{ ticker: string; price: number | null }>;
+  const smallSet = new Set(priceRows.filter(r => r.price != null && Number(r.price) < HISTORY_MAP.SMALL_PRICE).map(r => r.ticker));
+  const maxRatio = (t: string) => {
+    let best = 0;
+    const ms = mArr.get(t)!, bs = bArr.get(t)!;
+    for (let i = 0; i < N; i++) {
+      const M = ms[i], B = bs[i];
+      if (M == null || B == null || M < minPeak) continue;
+      best = Math.max(best, (M + SIGNAL.K) / (B + SIGNAL.K));
+    }
+    return best;
+  };
+  const smallSlots = Math.min(HISTORY_MAP.SMALL_SLOTS, maxTickers);
+  const smallPick = [...cand].filter(t => smallSet.has(t))
+    .map(t => [t, maxRatio(t)] as const)
+    .sort((a, b) => b[1] - a[1] || peakOf.get(b[0])! - peakOf.get(a[0])! || a[0].localeCompare(b[0]))
+    .slice(0, smallSlots).map(([t]) => t);
+  const picked = new Set(smallPick);
+  const rest = [...cand].filter(t => !picked.has(t)).sort((a, b) =>
     Number(signalled(b)) - Number(signalled(a)) || peakOf.get(b)! - peakOf.get(a)! || a.localeCompare(b),
-  ).slice(0, maxTickers);
+  ).slice(0, maxTickers - smallPick.length);
+  const tickers = [...rest, ...smallPick];
 
   const out = emptyHistory();
   out.frames = frames;
   out.baseline = baseline;
   out.tickers = tickers;
+  out.small = tickers.filter(t => smallSet.has(t));
   for (const t of tickers) {
     out.m[t] = mArr.get(t)!;
     out.b[t] = bArr.get(t)!.map(v => v == null ? null : round1(v));

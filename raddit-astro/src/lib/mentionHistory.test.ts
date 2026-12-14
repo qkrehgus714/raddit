@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb } from "./db";
-import { saveMentionSnap } from "./history";
+import { saveMentionSnap, saveQuoteSnap } from "./history";
+import { HISTORY_MAP } from "./mentionHistory";
+import type { SpikeQuote } from "./upstream";
 import { _resetMentionHistoryCache, buildMentionHistory, getMentionHistory } from "./mentionHistory";
 import { _resetMarketFactorCache } from "./marketFactors";
 import type { MentionItem } from "./upstream";
@@ -143,5 +145,48 @@ describe("buildMentionHistory — 시장 보정 평소 (B2)", () => {
     const hours = 24 * 9;
     const db = seed(hours, i => [...crowd(8), it_("ZZZ", i === hours - 1 ? 40 : 6, 6)]);
     expect(buildMentionHistory(db).lv.ZZZ.slice(-1)).not.toBe("-");
+  });
+});
+
+describe("buildMentionHistory — 소형주 자리 (F1)", () => {
+  const q = (price: number) => ({ price } as unknown as SpikeQuote);
+  /** 대형주 big개(언급 많음, $100) + 소형주 small개(언급 적음, $2). 소형주 i 는 마지막 시각에 6+i 회 */
+  function seedMix(big: number, small: number) {
+    const db = getDb()!;
+    for (let h = 0; h < 30; h++) {
+      const ts = T0 + h * H;
+      const items = [
+        ...Array.from({ length: big }, (_, k) => it_(`B${k}`, 100 + k, 100 + k)),
+        ...Array.from({ length: small }, (_, k) => it_(`S${k}`, h === 29 ? 6 + k : 5, 1)),
+      ];
+      saveMentionSnap(db, ts, items);
+      saveQuoteSnap(db, ts, new Map([
+        ...Array.from({ length: big }, (_, k) => [`B${k}`, q(100)] as [string, SpikeQuote]),
+        ...Array.from({ length: small }, (_, k) => [`S${k}`, q(2)] as [string, SpikeQuote]),
+      ]));
+    }
+    return db;
+  }
+
+  it("대형주가 상한을 넘게 많아도 $5 미만 종목에 자리를 남긴다", () => {
+    const h = buildMentionHistory(seedMix(80, 5));
+    expect(h.tickers.length).toBe(HISTORY_MAP.MAX_TICKERS);
+    for (const k of [0, 1, 2, 3, 4]) expect(h.tickers).toContain(`S${k}`);
+    expect([...(h.small ?? [])].sort()).toEqual(["S0", "S1", "S2", "S3", "S4"]);
+  });
+
+  it("소형주가 자리보다 많으면 배수가 큰 순으로 고른다", () => {
+    const h = buildMentionHistory(seedMix(80, HISTORY_MAP.SMALL_SLOTS + 5));
+    const picked = h.tickers.filter(t => t.startsWith("S"));
+    // 남겨 둔 자리는 배수 큰 순(S24 … S5)으로 찬다
+    for (let k = 5; k < HISTORY_MAP.SMALL_SLOTS + 5; k++) expect(picked).toContain(`S${k}`);
+    // 배수가 가장 작고 신호도 아니었던 S0 은 빠진다 (S1~S4 는 관찰 등급이라 '신호였던 종목 먼저' 규칙으로 남는다)
+    expect(picked).not.toContain("S0");
+  });
+
+  it("소형주가 없으면 자리를 대형주로 채운다", () => {
+    const h = buildMentionHistory(seedMix(80, 0));
+    expect(h.tickers.length).toBe(HISTORY_MAP.MAX_TICKERS);
+    expect(h.small).toEqual([]);
   });
 });

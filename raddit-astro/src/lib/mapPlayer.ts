@@ -110,6 +110,13 @@ export function withLive(h: MentionHistory, lives: LiveSnap[]): MentionHistory {
   return out;
 }
 
+/** 지도 '소형주만' 보기 (F1) — keep 에 든 종목만 남긴다. 프레임·기준선은 그대로(재생 위치가 안 바뀐다). */
+export function onlyTickers(h: MentionHistory, keep: ReadonlySet<string>): MentionHistory {
+  const tickers = h.tickers.filter(t => keep.has(t));
+  const pick = <T,>(o: Record<string, T>) => Object.fromEntries(tickers.map(t => [t, o[t]])) as Record<string, T>;
+  return { ...h, tickers, m: pick(h.m), b: pick(h.b), r: pick(h.r), lv: pick(h.lv) };
+}
+
 /**
  * 이력을 바꿔 넣을 때 보던 시각 유지 — 옛 배열의 pos 가 가리키던 ts 를 새 배열에서 찾는다.
  * 같은 ts 가 없으면(창 밖으로 밀림·수집 공백) 가장 가까운 시각.

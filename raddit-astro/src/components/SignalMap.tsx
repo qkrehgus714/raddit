@@ -17,7 +17,7 @@
  */
 import { batch, type JSX, createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from "solid-js";
 import type { MentionHistory } from "../lib/mentionHistory";
-import { advance, crossings, interp, mergeUpdate, nextFetchDelay, remapPos, sameLive, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
+import { advance, crossings, interp, mergeUpdate, nextFetchDelay, onlyTickers, remapPos, sameLive, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
 import {
   enteredSignal, glideAt, glideDuration, glideFps, glideFrom, growthRate, phaseOf, pulsePeriod, pulseWave, PULSE_FPS,
   type Glide, type XY,
@@ -86,8 +86,21 @@ export default function SignalMap(props: {
   /** 실시간 스냅샷(/api/mention-live) — 평소엔 1개, 이동 애니메이션 동안 직전 것까지 2개 */
   const [lives, setLives] = createSignal<LiveSnap[]>([]);
   const [liveInfo, setLiveInfo] = createSignal<{ checked: number; changed: number; poll: number } | null>(null);
-  /** 화면에 그리는 데이터 = 이력 + 실시간 프레임 */
-  const hist = createMemo(() => { const b = base(); return b ? withLive(b, lives()) : null; });
+  /** 보기 범위 (F1): 전체 / $5 미만 소형주만. 이 브라우저에만 기억한다 */
+  const SCOPE_KEY = "raddit-map-scope";
+  const [smallOnly, setSmallOnly] = createSignal(false);
+  onMount(() => { try { setSmallOnly(localStorage.getItem(SCOPE_KEY) === "small"); } catch { /* 저장소 없음 */ } });
+  const pickScope = (small: boolean) => {
+    setSmallOnly(small);
+    try { localStorage.setItem(SCOPE_KEY, small ? "small" : "all"); } catch { /* 저장소 없음 */ }
+  };
+  /** 화면에 그리는 데이터 = 이력 + 실시간 프레임 (소형주만 보기면 서버가 고른 $5 미만 종목만) */
+  const hist = createMemo(() => {
+    const b = base();
+    if (!b) return null;
+    const h = withLive(b, lives());
+    return smallOnly() ? onlyTickers(h, new Set(b.small ?? [])) : h;
+  });
   const [err, setErr] = createSignal("");
   const [W, setW] = createSignal(0);
   const [sel, setSel] = createSignal<string | null>(null);
@@ -535,6 +548,10 @@ export default function SignalMap(props: {
         {/* 왼쪽: 지도 카드 — 이 카드의 높이가 오른쪽 목록 패널 높이를 정한다 (#211) */}
         <div class="mapcard ent" style={{ "--i": 1 }}>
           <div class="mh">
+            <div class="seg smap-scope" role="group" aria-label={t("map.scope")}>
+              <button type="button" aria-pressed={!smallOnly()} onClick={() => { props.sfx?.play("click"); pickScope(false); }}>{t("map.scopeAll")}</button>
+              <button type="button" aria-pressed={smallOnly()} onClick={() => { props.sfx?.play("click"); pickScope(true); }}>{t("map.scopeSmall")}</button>
+            </div>
             {props.badge?.()}
             <span class="sp" />
             <span class="smap-at">

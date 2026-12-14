@@ -166,6 +166,26 @@ export default function Dashboard(props: { lang: Lang }) {
   const [sigErr, setSigErr] = createSignal("");
   const [sigLoading, setSigLoading] = createSignal(false);
   const [unrelOpen, setUnrelOpen] = createSignal(false);
+  // 최근 7일 신호 기록 (F2) — 사실만: 언제·어떤 등급·그때 가격·저장된 최근 가격
+  interface HistRow {
+    ticker: string; kind: string; stage: Stage; level: "strong" | "surge" | "watch" | null; detected_at: number;
+    mentions: number | null; baseline: number | null; ratio: number | null; price: number | null;
+    last_price: number | null; change_pct: number | null;
+  }
+  const [histOpen, setHistOpen] = createSignal(false);
+  const [sigHist, setSigHist] = createSignal<HistRow[] | null>(null);
+  const [sigHistErr, setSigHistErr] = createSignal(false);
+  let sigHistAt = 0;
+  const loadSigHist = async () => {
+    if (Date.now() - sigHistAt < 300_000 && sigHist()) return;
+    sigHistAt = Date.now();
+    try {
+      const res = await fetch("/api/signal-history", { signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error(String(res.status));
+      setSigHist(((await res.json()).items ?? []) as HistRow[]);
+      setSigHistErr(false);
+    } catch { setSigHistErr(true); sigHistAt = 0; }
+  };
 
   const loadSignals = async () => {
     setSigLoading(true);
@@ -187,6 +207,7 @@ export default function Dashboard(props: { lang: Lang }) {
   // 신호 뷰가 열려 있는 동안만 60초 갱신 (서버 폴러가 90초마다 계산)
   createEffect(() => {
     if (viewMode() !== "signals" || marketVal() !== "stocks") return;
+    loadSigHist();
     loadSignals();
     const id = setInterval(loadSignals, 60_000);
     onCleanup(() => clearInterval(id));
@@ -1625,6 +1646,44 @@ export default function Dashboard(props: { lang: Lang }) {
               <SignalMap lang={lang} signals={sigRows} onOpen={openFromMap} badge={SessionBadge} sfx={{ play: (n) => sfx?.play(n) }} onSurge={onSurge}
                 sigNote={() => (sigErr() ? t("sig.queryFailed") : sigLoading() && !sigRows().length ? t("sig.loading") : "")} />
             </Show>
+
+            <div class="sig-unrel">
+              <button type="button" class="btn sig-unrel-btn" aria-expanded={histOpen()} title={t("sig.histTitle")}
+                onClick={() => { setHistOpen(!histOpen()); if (!histOpen()) return; loadSigHist(); }}>
+                {histOpen() ? "▾" : "▸"} {t("sig.hist")} <span class="cnt">{sigHist()?.length ?? "–"}</span>
+              </button>
+              <Show when={histOpen()}>
+                <div class="tbl-x">
+                  <table class="sig-table sig-hist">
+                    <thead><tr>
+                      <th class="left">{t("sig.hcol.time")}</th><th class="left">{t("sig.col.stock")}</th><th>{t("sig.hcol.level")}</th>
+                      <th>{t("sig.hcol.mentions")}</th><th>{t("sig.hcol.p0")}</th><th>{t("sig.hcol.p1")}</th><th>{t("sig.hcol.chg")}</th>
+                    </tr></thead>
+                    <tbody>
+                      <Show when={sigHist()?.length} fallback={
+                        <tr><td class="empty" colspan="7">{sigHistErr() ? t("sig.histFailed") : sigHist() ? t("sig.histEmpty") : t("common.loading")}</td></tr>
+                      }>
+                        <For each={sigHist()!}>{(h) => {
+                          const at = kstLabel(h.detected_at, lang);
+                          return (
+                            <tr tabindex="0" onClick={() => openDetail(h.ticker)} onKeyDown={(e) => { if (e.key === "Enter") openDetail(h.ticker); }}>
+                              <td class="left dim">{at.day} {at.hm}</td>
+                              <td class="left"><span class="tk">{h.ticker}</span></td>
+                              <td>{h.level ? t(`level.${h.level}`) : "-"}<span class="dim"> · {stageName(lang, h.stage)}</span></td>
+                              <td class="numc">{h.mentions ?? "-"}<span class="dim"> ({h.baseline != null ? h.baseline.toFixed(1) : "-"}, ×{h.ratio != null ? h.ratio.toFixed(1) : "-"})</span></td>
+                              <td class="numc">{h.price != null ? fmtPrice(h.price) : "-"}</td>
+                              <td class="numc">{h.last_price != null ? fmtPrice(h.last_price) : "-"}</td>
+                              <td class="numc dim">{h.change_pct != null ? `${h.change_pct > 0 ? "+" : ""}${h.change_pct.toFixed(1)}%` : "-"}</td>
+                            </tr>
+                          );
+                        }}</For>
+                      </Show>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="dim sig-hist-note">{t("sig.histNote")}</p>
+              </Show>
+            </div>
 
             <div class="sig-unrel">
               <button type="button" class="btn sig-unrel-btn" aria-expanded={unrelOpen()} onClick={() => setUnrelOpen(!unrelOpen())}
