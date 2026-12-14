@@ -79,6 +79,8 @@ const description = translate(lang, "page.description");
     --hot: var(--org); --hot-soft: #fff1e8; --watch: #d89a00;
     --up: #11a85a; --up-soft: #dff5e8;
     --down: #e2364b; --down-soft: #ffe3e7;
+    /* 오르내림이 아닌 상태색 — 실시간 점(초록)·오류(빨강)는 언어와 무관하게 고정 */
+    --ok: #11a85a; --err: #e2364b;
     --bar: #d6d0c2; --chip-warn-bg: #f5efe2; --chip-warn-ink: #8a6d1f;
     --ma-slow: #0b93a8; /* 50일선 청록 실선 — 오르내림(빨강·파랑·초록)·언급(주황)과 겹치지 않게 */
     --night: #1c1a14; --night-soft: #efebe2;
@@ -101,6 +103,7 @@ const description = translate(lang, "page.description");
       --pink: #c4520f; --pur-ink: #d9a03a;
       --accent-soft: #3a2f16; --hot-soft: #3a2218; --watch: #ffc531;
       --up: #3ed688; --up-soft: #133325; --down: #ff6478; --down-soft: #3a1a22;
+      --ok: #3ed688; --err: #ff6478;
       --bar: #4a4335; --chip-warn-bg: #2e2716; --chip-warn-ink: #cfa54a;
       --ma-slow: #36c5d6;
       --night: #ece7db; --night-soft: #2c271d;
@@ -109,6 +112,13 @@ const description = translate(lang, "page.description");
       --sh: 4px 4px 0 #000000a0; --sh-s: 2px 2px 0 #000000a0;
       color-scheme: dark;
     }
+  }
+  /* 오르내림 색 (감사 D8, 오너 결정): 영어는 위 기본값(오름 초록·내림 빨강), 한국어는 오름 빨강·내림 파랑 —
+     운영(main)과 같은 값. 캔들·등락 알약·타일·지도·호가/심리 막대 모두 var(--up)/var(--down) 을 읽는다.
+     :root:lang(ko) 가 :root 보다 구체적이라 다크 기본값도 덮는다 — 그래서 다크용 한국어 블록을 따로 둔다. */
+  :root:lang(ko) { --up: #d4383e; --up-soft: #fbeaea; --down: #2f6fdd; --down-soft: #e9f0fc; }
+  @media (prefers-color-scheme: dark) {
+    :root:lang(ko) { --up: #e0565c; --up-soft: #382023; --down: #5b8ee8; --down-soft: #1e2839; }
   }
 
   * { box-sizing: border-box; }
@@ -209,7 +219,7 @@ const description = translate(lang, "page.description");
   .rs { display: flex; flex-direction: column; transition: transform 320ms cubic-bezier(.2,.8,.2,1); will-change: transform; }
   .rs > span { display: block; height: 1.15em; line-height: 1.15em; }
   [data-cell] { border-radius: 8px; transition: background .5s; }
-  .fl-up { background: #9be03a66; transition: none; } .fl-dn { background: #ff3f9a40; transition: none; }
+  .fl-up { background: color-mix(in srgb, var(--up) 30%, transparent); transition: none; } .fl-dn { background: color-mix(in srgb, var(--down) 30%, transparent); transition: none; }
 
   /* 진입 */
   @media (prefers-reduced-motion: no-preference) {
@@ -246,7 +256,7 @@ const description = translate(lang, "page.description");
   .btn:hover { background: var(--yel); color: #1d1533; }
   .btn[aria-pressed="true"] { background: var(--yel); color: #1d1533; }
   .status { font: 500 12px var(--mono); color: var(--ink-3); }
-  .status.error { color: var(--down); font-weight: 600; }
+  .status.error { color: var(--err); font-weight: 600; }
 
   /* 검색 */
   .search { position: relative; flex: 1 1 220px; min-width: 0; }
@@ -402,8 +412,8 @@ const description = translate(lang, "page.description");
   .smap-player .sl { flex: 1 1 180px; min-width: 120px; accent-color: var(--pur); }
   .smap-empty { display: grid; place-items: center; color: var(--ink-3); font-size: 13px; min-height: 240px; }
   .smap-skel { display: block; width: 60%; height: 60%; border-radius: 14px; background: var(--soft); }
-  .live { font: 500 12px var(--mono); color: var(--up); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-  .live::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--up); flex: none; }
+  .live { font: 500 12px var(--mono); color: var(--ok); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .live::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--ok); flex: none; }
 
   /* 오른쪽 "지금 신호" — 패널 높이는 지도 카드가 정한다(그리드 stretch), 내용은 안에서 스크롤 (#211 오너 요청) */
   .sig-panel { position: relative; min-width: 0; min-height: 240px; background: var(--card); border: 2px solid var(--bd); border-radius: var(--r); box-shadow: var(--sh); }
@@ -573,7 +583,7 @@ const description = translate(lang, "page.description");
   .cl-release-date { font: 500 12px var(--mono); color: var(--ink-3); margin-left: 6px; }
   .cl-release-body { font-size: 13px; line-height: 1.55; white-space: pre-wrap; color: var(--ink-2); }
   .cl-loading { color: var(--ink-3); font-size: 13px; padding: 20px 0; text-align: center; }
-  .cl-error { color: var(--down); font-size: 13px; padding: 20px 0; text-align: center; }
+  .cl-error { color: var(--err); font-size: 13px; padding: 20px 0; text-align: center; }
 
   /* ── 푸터 ── */
   footer { margin-top: 40px; padding-top: 16px; border-top: 2px dashed var(--bar); color: var(--ink-2); font-size: 13px; }
