@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advance, crossings, remapPos, sameLive, interp, mergeUpdate, nextFetchDelay, withLive, type LiveSnap, type PlayerState } from "./mapPlayer";
+import { advance, crossings, onlyTickers, remapPos, sameLive, interp, mergeUpdate, nextFetchDelay, withLive, type LiveSnap, type PlayerState } from "./mapPlayer";
 import type { MentionHistory } from "./mentionHistory";
 
 const S = (o: Partial<PlayerState> = {}): PlayerState => ({ pos: 0, playing: true, speed: 1, reduced: false, follow: false, ...o });
@@ -160,5 +160,24 @@ describe("sameLive", () => {
     expect(sameLive(a, { ...a, m: { A: [5, 1.5, 3, "w"] } })).toBe(false);
     expect(sameLive(a, { ...a, m: { A: [5, 1, 3, "s"] } })).toBe(false);
     expect(sameLive(a, { ...a, m: { ...a.m, B: [5, 1, 3, "-"] } })).toBe(false);
+  });
+});
+
+describe("onlyTickers — 지도 '소형주만' 보기 (F1)", () => {
+  const h: MentionHistory = {
+    frames: [1, 2], baseline: [["24h", 0], ["24h", 0]], tickers: ["BIG", "SML", "LIV"], K: 2, small: ["SML"],
+    m: { BIG: [100, 100], SML: [5, 9], LIV: [null, 20] }, b: { BIG: [90, 90], SML: [1, 1], LIV: [null, 2] },
+    r: { BIG: [1, 1], SML: [80, 70], LIV: [null, 30] }, lv: { BIG: "--", SML: "-w", LIV: "-u" },
+  };
+  it("고른 종목만 남기고 프레임·기준선은 그대로", () => {
+    const o = onlyTickers(h, new Set(["SML"]));
+    expect(o.tickers).toEqual(["SML"]);
+    expect(Object.keys(o.m)).toEqual(["SML"]);
+    expect(o.lv).toEqual({ SML: "-w" });
+    expect(o.frames).toBe(h.frames);
+  });
+  it("원본은 바꾸지 않는다", () => {
+    onlyTickers(h, new Set(["SML"]));
+    expect(h.tickers).toEqual(["BIG", "SML", "LIV"]);
   });
 });
