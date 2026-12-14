@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb } from "./db";
 import { saveMentionSnap } from "./history";
 import { _resetMentionHistoryCache, buildMentionHistory, getMentionHistory } from "./mentionHistory";
+import { _resetMarketFactorCache } from "./marketFactors";
 import type { MentionItem } from "./upstream";
 
 const H = 3600;
@@ -14,6 +15,7 @@ beforeEach(() => {
   process.env.RADDIT_DB_PATH = ":memory:";
   closeDb();
   _resetMentionHistoryCache();
+  _resetMarketFactorCache();
 });
 afterEach(() => {
   closeDb();
@@ -124,5 +126,22 @@ describe("getMentionHistory", () => {
     getMentionHistory(db);
     for (const [sql] of spy.mock.calls) expect(String(sql)).toMatch(/^\s*SELECT/i);
     expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+describe("buildMentionHistory — 시장 보정 평소 (B2)", () => {
+  const crowd = (m: number) => Array.from({ length: 12 }, (_, k) => it_(`C${k}`, m, m));
+  it("시장 전체가 3배가 된 시각엔 같이 오른 종목이 신호가 아니고, 평소는 보정값", () => {
+    const hours = 24 * 9;
+    const db = seed(hours, i => crowd(i === hours - 1 ? 28 : 8));
+    const h = buildMentionHistory(db);
+    expect(h.lv.C0.slice(-1)).toBe("-");
+    expect(h.b.C0[h.b.C0.length - 1]).toBeCloseTo(24, 0);
+  });
+
+  it("시장이 그대로일 때 혼자 뛴 종목은 신호", () => {
+    const hours = 24 * 9;
+    const db = seed(hours, i => [...crowd(8), it_("ZZZ", i === hours - 1 ? 40 : 6, 6)]);
+    expect(buildMentionHistory(db).lv.ZZZ.slice(-1)).not.toBe("-");
   });
 });

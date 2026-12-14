@@ -203,6 +203,34 @@ describe("computeSignals — 1회 계산", () => {
   });
 });
 
+describe("computeSignals — 시장 보정 평소 (B2)", () => {
+  /** 평소 10인 종목 n개가 모두 m 회 — 시장 전체가 같이 움직인 경우 */
+  const crowd = (n: number, m: number) => Array.from({ length: n }, (_, k) => mention(`C${k}`, m, 10));
+  const table = (tickers: string[], b = 10) => ({ snapCount: SIGNAL.MIN_BASELINE_SNAPS, byTicker: new Map(tickers.map(t => [t, b])) });
+
+  it("시장 전체가 3배면 같이 3배 오른 종목은 신호가 아니다", async () => {
+    const ms = crowd(20, 34);
+    const p = await computeSignals(deps({ mentions: ms, baseline: () => table(ms.map(m => m.ticker)) }), NOW * 1000);
+    expect(p.items).toEqual([]);
+    expect(p.baseline.market_factor).toBeCloseTo(3);
+  });
+
+  it("시장이 3배일 때 혼자 15배 뛴 종목은 신호, 평소는 시장 보정값으로 싣는다", async () => {
+    const ms = [...crowd(20, 34), mention("ZZZ", 178, 10)];
+    const p = await computeSignals(deps({
+      mentions: ms, baseline: () => table(ms.map(m => m.ticker)), quotes: { ZZZ: { day_change_pct: 1 } },
+    }), NOW * 1000);
+    expect(p.items.map(i => i.ticker)).toEqual(["ZZZ"]);
+    expect(p.items[0].baseline).toBeCloseTo(30);
+  });
+
+  it("지도 실시간 점의 평소도 같은 보정값", async () => {
+    const ms = crowd(20, 34);
+    await computeSignals(deps({ mentions: ms, baseline: () => table(ms.map(m => m.ticker)) }), NOW * 1000);
+    expect(getMentionLive(["C0"]).m.C0?.[1]).toBeCloseTo(30);
+  });
+});
+
 describe("getSignals — 최신 결과 직렬화", () => {
   it("폴러가 없어도 결과가 2분 넘게 묵으면 다시 계산한다", async () => {
     let calls = 0;
