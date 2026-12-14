@@ -32,6 +32,16 @@ function seed(hours: number, f: (i: number) => MentionItem[]) {
 }
 
 describe("buildMentionSeries", () => {
+  it("마지막 정시 스냅샷의 레딧 순위를 rank 로 준다 (B1)", () => {
+    const db = seed(3, i => [it_("AAA", 6, 2, 7 + i)]);
+    expect(buildMentionSeries(db, "AAA").rank).toBe(9);
+  });
+
+  it("마지막 스냅샷에 없으면 rank=null", () => {
+    const db = seed(3, i => (i === 2 ? [it_("BBB", 3, 1)] : [it_("AAA", 6, 2, 4)]));
+    expect(buildMentionSeries(db, "AAA").rank).toBeNull();
+  });
+
   it("이력이 없으면 빈 시계열", () => {
     const s = buildMentionSeries(getDb()!, "AAA");
     expect(s).toMatchObject({ ticker: "AAA", t: [], m: [], b: [], since: null });

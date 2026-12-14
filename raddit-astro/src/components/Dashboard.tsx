@@ -9,13 +9,14 @@ import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBa
 import { extSessionLabel, fmtPrice, fmtVol, sessionTag, stageName, type PriceSession } from "../lib/format";
 import { analysisText, errText, fmtInt, intlLocale, makeT, periodLabel, themeLabel, timeAgo as timeAgoL, type Lang, type MsgKey, type T } from "../lib/i18n";
 import LangToggle from "./LangToggle";
-import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
+import SignalMap, { kstLabel, type MapPick, type MapSigInfo } from "./SignalMap";
 import { flipCapture, flipPlay, roll, rollDir } from "../lib/motion";
 import { Sfx } from "../lib/sound";
+import { WORD_TICKERS } from "../lib/wordTickers";
+import { latestReddit } from "../lib/detailReddit";
 import { gaugeDeg, gaugeValue, mentionTotals, rankMove, SORT_KEYS, sortRows, type SortKey } from "../lib/hype";
 
 // ── 상수 ──
-const FALSE_POSITIVE = new Set(["EU","IQ","RR","LINK","DC","API","LOT","ALL","PR","MA","D","ES","GL","IP","CAT","MU","ON","SO","IT","GO","AN","BE"]);
 const FILTER_NAMES: Record<string, string> = {
   "wallstreetbets": "r/wallstreetbets",
   "pennystocks": "r/pennystocks", "stocks": "r/stocks",
@@ -382,10 +383,8 @@ export default function Dashboard(props: { lang: Lang }) {
       const res = await fetch(`/api/data?market=${market}&filter=${encodeURIComponent(filterVal())}&max_price=${maxPrice}&min_mentions=${minMentions}`);
       const data = await res.json();
       if (!res.ok) throw new Error(errText(lang, data.error, res.status));
-      const filtered = data.items.filter((d: Row) =>
-        // FALSE_POSITIVE(일반 단어·약어 충돌)는 주식 전용 — 크립토는 그대로 통과
-        market === "crypto" || !FALSE_POSITIVE.has(d.ticker) || (d.quote && d.quote.price != null && d.quote.price < (Number(priceVal()) || 5))
-      ).map((d: Row) => ({
+      // 단어형 티커(일반 단어·약어 충돌)는 숨기지 않고 '단어 티커' 꼬리표만 단다 (B3) — 실제 종목일 수도 있다
+      const filtered = data.items.map((d: Row) => ({
         ...d,
         price: d.quote ? d.quote.price : null,
         chg: d.quote ? d.quote.day_change_pct : null,
@@ -823,6 +822,7 @@ export default function Dashboard(props: { lang: Lang }) {
       if (seq !== mentionSeq) return;
       if (!res.ok) throw new Error(d.error || res.status);
       mentionData = { ticker, data: d, err: false, at: Date.now() };
+      if (redditFallbackTicker === ticker && dlgTicker() === ticker) setDlgRedditInfo(redditNowText(d));
       // 보관소 추정이 있으면 그 시작을 이력 시작으로 본다 — 일봉에서도 선이 보인다 (#199)
       const first = d.est?.t?.[0] ?? d.since;
       if (first != null) mentionSince = first;
@@ -831,6 +831,7 @@ export default function Dashboard(props: { lang: Lang }) {
       // 갱신 실패면 받아 둔 이력을 그대로 쓴다. 처음부터 실패한 경우만 오류로 표시
       if (mentionData?.ticker === ticker && mentionData.data) { mentionData.at = Date.now(); return; }
       mentionData = { ticker, data: null, err: true, at: Date.now() };
+      if (redditFallbackTicker === ticker && dlgTicker() === ticker) setDlgRedditInfo(t("dlg.notInTop"));
       // 자동 범위 보정 대상은 남겨 둔다 — 주기 재시도가 성공하면 그때 보정한다
       drawMentions();
       return;
@@ -846,6 +847,14 @@ export default function Dashboard(props: { lang: Lang }) {
   }
 
   // ── 상세 모달 ──
+  /** 상세 '레딧 지금'을 언급 이력으로 채울 종목 (B1) — 맥락·목록 행 없이 연 경우만 */
+  let redditFallbackTicker: string | null = null;
+  const redditNowText = (s: MentionSeriesData & { rank?: number | null }) => {
+    const r = latestReddit(s);
+    if (!r) return t("dlg.notInTop");
+    return t("dlg.redditFromMap", { at: kstLabel(r.ts, lang).hm + " KST", m: r.m, b: r.b.toFixed(1), ratio: r.ratio.toFixed(1) })
+      + (r.rank != null ? t("map.redditRank", { n: r.rank }) : "");
+  };
   /** 신호에서 연 상세가 보일 레딧·가격 문맥 — 목록 탭($5 필터)에 없는 종목도 있다. */
   interface DetailCtx { reddit: string; price: number | null; session: PriceSession | null; regular: number | null; }
   /**
@@ -869,6 +878,7 @@ export default function Dashboard(props: { lang: Lang }) {
   /** autoRange: 범위를 언급 이력 길이로 고른 경우(신호 탭) — 이력 길이를 받은 뒤 한 번 보정한다 */
   function openDetail(ticker: string, fallbackName?: string, ctx?: DetailCtx, range = "day", autoRange = false) {
     const d = rows().find(r => r.ticker === ticker) || null;
+    redditFallbackTicker = null;
     setDlgTicker(ticker); setDlgRange(range);
     autoRangeTicker = autoRange ? ticker : null;
     setDlgName((d && d.name) || fallbackName || "");
@@ -886,7 +896,9 @@ export default function Dashboard(props: { lang: Lang }) {
       const mv = rankMove(d);
       setDlgRedditInfo(t("dlg.reddit", { m: d.mentions, up: d.upvotes, move: mv.txt }));
     } else {
-      setDlgRedditInfo(t("dlg.notInTop"));
+      // 목록(가격 필터를 거친 것)에 없으면 상세 언급 이력의 마지막 정시 스냅샷으로 채운다 (B1) — 받기 전엔 '불러오는 중'
+      redditFallbackTicker = ticker;
+      setDlgRedditInfo(t("common.loading"));
     }
     setDlgSummary(""); setDlgIndicators([]); setDlgSignals([]);
     setBidAskPct(null);
@@ -1535,6 +1547,7 @@ export default function Dashboard(props: { lang: Lang }) {
                       <div class="who">
                         <b>{d.ticker}</b><span class="nm">{d.name || ""}</span>
                         <div class="chips">
+                          <Show when={marketVal() === "stocks" && WORD_TICKERS.has(d.ticker)}><span class="chip word" title={t("tag.wordTitle")}>{t("tag.word")}</span></Show>
                           <For each={(d.themes ?? []) as string[]}>{(th) => <span class="chip">{themeLabel(lang, th)}</span>}</For>
                           <Show when={ext}><span innerHTML={ext} /></Show>
                         </div>
@@ -1581,6 +1594,7 @@ export default function Dashboard(props: { lang: Lang }) {
                     <div class="srt-head">
                       <span class="srt-tk">{d.ticker}</span>
                       <span class="srt-name">{d.name || ""}</span>
+                      <Show when={marketVal() === "stocks" && WORD_TICKERS.has(d.ticker)}><span class="chip word" title={t("tag.wordTitle")}>{t("tag.word")}</span></Show>
                       <span class={`srt-chg ${up ? "up" : "down"}`}>{d.price != null ? fmtPrice(d.price) : "-"} {d.chg != null ? (up ? "+" : "") + d.chg.toFixed(1) + "%" : ""}</span>
                     </div>
                     <div class="mini-chart" ref={(el: HTMLDivElement) => mountMiniChart(el, d.ticker)}></div>
