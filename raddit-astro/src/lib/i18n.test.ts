@@ -165,9 +165,21 @@ describe("서버 분석 문구 — 키로 화면 언어를 다시 만든다", ()
     }
   });
   it("MACD 교차 시점({when})은 화면 언어로", () => {
-    expect(analysisText("en", "an.macdText.golden", { days: 0 })).toBe("Golden cross today");
-    expect(analysisText("en", "an.macdText.dead", { days: 3 })).toBe("Death cross 3d ago");
-    expect(analysisText("ko", "an.macdText.golden", { days: 3 })).toBe("골든크로스 3일 전");
+    expect(analysisText("en", "an.macdText.golden", { days: 0 })).toBe("Crossed above signal today");
+    expect(analysisText("en", "an.macdText.dead", { days: 3 })).toBe("Crossed below signal 3d ago");
+    expect(analysisText("ko", "an.macdText.golden", { days: 3 })).toBe("시그널선 위로 교차 3일 전");
+  });
+  it("기술 분석 문구는 사실만 — 예측·평가 말 없음 (감사 D2)", () => {
+    const BAN = {
+      ko: ["모멘텀", "전환", "과열", "과매수", "과매도", "긍정", "부정", "추세", "골든크로스", "데드크로스"],
+      en: ["momentum", "turned", "overheat", "overbought", "oversold", "positive", "negative", "trend", "golden", "death"],
+    } as const;
+    for (const lang of ["ko", "en"] as const) {
+      for (const [k, v] of Object.entries(MESSAGES[lang])) {
+        if (!k.startsWith("an.") || k.startsWith("an.lbl.")) continue;
+        for (const w of BAN[lang]) expect(v.toLowerCase(), `${lang} ${k}`).not.toContain(w);
+      }
+    }
   });
   it("시세가 모자라면 안내 문구 키", () => {
     expect(analyze(pts.slice(0, 3), {}).summary_key).toBe("an.insufficient");

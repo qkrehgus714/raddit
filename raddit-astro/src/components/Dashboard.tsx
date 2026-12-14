@@ -6,6 +6,8 @@ import type { IChartApi, ISeriesApi, IPriceLine, UTCTimestamp, MouseEventParams,
 import { computeDivergences } from "../lib/indicators";
 import { alignEstimate, alignMentions, overlayReadable, OVERLAY_MIN_BARS, OVERLAY_MIN_BARS_MONTH, signalDetailRange, toLineData, type MentionEstimateData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
 import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBands";
+import { BoundaryPrimitive, withAlpha } from "../lib/boundaryLine";
+import { filterSummary } from "../lib/filterSummary";
 import { extSessionLabel, fmtPrice, fmtVol, sessionTag, stageName, type PriceSession } from "../lib/format";
 import { analysisText, errText, fmtInt, intlLocale, makeT, periodLabel, themeLabel, timeAgo as timeAgoL, type Lang, type MsgKey, type T } from "../lib/i18n";
 import LangToggle from "./LangToggle";
@@ -245,7 +247,16 @@ export default function Dashboard(props: { lang: Lang }) {
   const [chartMeta, setChartMeta] = createSignal("");
   const [chartDim, setChartDim] = createSignal(false);
   const [chartMsg, setChartMsg] = createSignal("");
-  const [showDiv, setShowDiv] = createSignal(true);
+  const [fltOpen, setFltOpen] = createSignal(false);
+  const fltLabel = createMemo(() => {
+    const f = filterVal(), crypto = marketVal() === "crypto";
+    const sub = crypto
+      ? (f === "all-crypto" ? null : CRYPTO_FILTER_NAMES[f] || f)
+      : (f === "all-stocks" ? null : f === "shortsqueeze" ? "r/Shortsqueeze" : "r/" + f);
+    return filterSummary(lang, { market: marketVal(), sub, price: priceVal(), cryptoPrice: cryptoPriceVal(), theme: themeVal() });
+  });
+  // 다이버전스 화살표는 기본 끔 — 켜 두면 매매 신호처럼 읽힌다 (감사 D2)
+  const [showDiv, setShowDiv] = createSignal(false);
   // 레딧 언급 겹침 (#187) — 종목별 시간 언급 이력(/api/mention-series)을 봉 시각에 맞춰 왼쪽 축에
   const [showMention, setShowMention] = createSignal(true);
   const [mentionNote, setMentionNote] = createSignal("");
@@ -331,7 +342,7 @@ export default function Dashboard(props: { lang: Lang }) {
   /** 보관소 추정 점선 (#199) */
   let menESeries: ISeriesApi<"Line"> | null = null;
   /** 실측 시작 경계 표시 (#199) */
-  let menMarkers: ISeriesMarkersPluginApi<any> | null = null;
+  let menBoundary: BoundaryPrimitive | null = null;
   /** 툴팁용 — 봉 시각 → 보관소 추정 값 */
   let estByTime = new Map<number, number>();
   let dlgSeq = 0;
@@ -516,7 +527,8 @@ export default function Dashboard(props: { lang: Lang }) {
     bbUpSeries?.applyOptions({ color: ink3 });
     bbLowSeries?.applyOptions({ color: ink3 });
     menMSeries?.applyOptions({ color: cssVar("--mention") });
-    menESeries?.applyOptions({ color: cssVar("--mention") });
+    menESeries?.applyOptions({ color: withAlpha(cssVar("--mention"), EST_ALPHA) });
+    menBoundary?.setStyle(boundaryStyle());
     menBSeries?.applyOptions({ color: faint(cssVar("--mention-b")) });
     menKSeries?.applyOptions({ color: faint(cssVar("--mention-k")) });
   }
@@ -555,9 +567,11 @@ export default function Dashboard(props: { lang: Lang }) {
     menKSeries = chart.addSeries(LineSeries, { color: faint(cssVar("--mention-k")), lineWidth: 1, lineStyle: LineStyle.SparseDotted, ...menOpts });
     menBSeries = chart.addSeries(LineSeries, { color: faint(cssVar("--mention-b")), lineWidth: 1, lineStyle: LineStyle.Dashed, ...menOpts });
     menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, ...menOpts });
-    // 보관소 추정(#199): 같은 눈금·같은 색, 점선 — 실측(실선)과 모양으로만 구분한다
-    menESeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, lineStyle: LineStyle.Dotted, ...menOpts });
-    menMarkers = createSeriesMarkers(menMSeries, []);
+    // 보관소 추정(#199): 같은 눈금·같은 색을 40% 로 옅게, 가는 점선 — 실측(진한 실선)과 한눈에 갈린다.
+    // 경계는 세로선 하나와 "← 추정 | 실측 →" 글자로 못박는다 (감사 D1)
+    menESeries = chart.addSeries(LineSeries, { color: withAlpha(cssVar("--mention"), EST_ALPHA), lineWidth: 1, lineStyle: LineStyle.Dotted, ...menOpts });
+    menBoundary = new BoundaryPrimitive(boundaryStyle());
+    menMSeries.attachPrimitive(menBoundary);
     chart.priceScale(MEN_SCALE).applyOptions({ scaleMargins: { top: 0.08, bottom: 0.02 } });
     const up = cssVar("--up"), down = cssVar("--down");
     candleSeries = chart.addSeries(CandlestickSeries, {
@@ -573,7 +587,8 @@ export default function Dashboard(props: { lang: Lang }) {
     // 넓은 BB 밴드가 캔들을 찌그러뜨리는 것을 방지 (구 Canvas 차트와 동일 동작: 오버레이는 clip)
     const lineOpts: any = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null };
     ma20Series = chart.addSeries(LineSeries, { color: cssVar("--accent"), lineWidth: 2, ...lineOpts });
-    ma50Series = chart.addSeries(LineSeries, { color: cssVar("--ma-slow"), lineWidth: 2, lineStyle: LineStyle.Dotted, ...lineOpts });
+    // 50일선은 실선 — 점선은 '기준·추정'에만 쓴다 (감사 D1)
+    ma50Series = chart.addSeries(LineSeries, { color: cssVar("--ma-slow"), lineWidth: 2, ...lineOpts });
     bbUpSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
     bbLowSeries = chart.addSeries(LineSeries, { color: ink3, lineWidth: 1, ...lineOpts });
     chart.subscribeCrosshairMove(onCrosshair);
@@ -583,7 +598,7 @@ export default function Dashboard(props: { lang: Lang }) {
     if (chart) { chart.remove(); chart = null; }
     candleSeries = volSeries = ma20Series = ma50Series = bbUpSeries = bbLowSeries = null;
     menMSeries = menBSeries = menKSeries = menESeries = null;
-    menMarkers = null;
+    menBoundary = null;
     divMarkers = null;
     baselineLine = null;
     sessionBands = null;
@@ -760,18 +775,15 @@ export default function Dashboard(props: { lang: Lang }) {
   // ── 레딧 언급 겹침 (#187) ──
   /** 언급 오버레이 눈금 id (#217) — "left"/"right" 가 아니면 숨은 오버레이 눈금이다 */
   const MEN_SCALE = "men";
+  /** 보관소 추정선 불투명도 (감사 D1) */
+  const EST_ALPHA = 0.4;
+  const boundaryStyle = () => ({ line: cssVar("--ink-3"), text: cssVar("--ink-2"), bg: cssVar("--card") });
   /** 평소·×3 기준선 색을 옅게 — #rrggbb(aa) 의 알파에 0.55 를 곱한다 */
-  const faint = (c: string) => {
-    const m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(c.trim());
-    if (!m) return c;
-    const a = (m[2] ? parseInt(m[2], 16) / 255 : 1) * 0.55;
-    const n = parseInt(m[1], 16);
-    return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a.toFixed(2)})`;
-  };
+  const faint = (c: string) => withAlpha(c, 0.55);
 
   function clearMentions() {
     menMSeries?.setData([]); menBSeries?.setData([]); menKSeries?.setData([]); menESeries?.setData([]);
-    menMarkers?.setMarkers([]);
+    menBoundary?.set(null);
     mentionByTime = new Map(); estByTime = new Map();
     setMenDrawn(false); setMenSwitch(false); setMenEstDrawn(false);
   }
@@ -819,10 +831,8 @@ export default function Dashboard(props: { lang: Lang }) {
     if (estVals.length && md.est) {
       menESeries!.setData(toLineData(estPts, p => p.m).map(d => ({ ...d, time: d.time as UTCTimestamp })));
       estByTime = new Map(estVals.map(p => [p.time, p.m]));
-      // 경계: 실측 첫 봉에 표시 — 그 왼쪽 점선은 보관소 추정
-      if (vals.length) {
-        menMarkers?.setMarkers([{ time: vals[0].time as UTCTimestamp, position: "aboveBar", shape: "arrowDown", color: cssVar("--mention"), text: t("chart.markerLive") }]);
-      }
+      // 경계: 실측 첫 봉에 세로선 — 그 왼쪽 옅은 점선은 보관소 추정
+      if (vals.length) menBoundary?.set(vals[0].time, t("chart.boundary"));
       setMenEstDrawn(true);
     }
     setMenDrawn(true);
@@ -1209,7 +1219,8 @@ export default function Dashboard(props: { lang: Lang }) {
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      if (detailOn()) closeDetail();
+      if (fltOpen()) setFltOpen(false);
+      else if (detailOn()) closeDetail();
       else if (clOpen()) closeChangelog();
     }
   }
@@ -1442,6 +1453,11 @@ export default function Dashboard(props: { lang: Lang }) {
             <span class="hint">{viewMode() === "grid" ? t("hint.grid") : t("hint.cards")}</span>
           </div>
           <div class="flt ent" style={{ "--i": 3 }}>
+            {/* 휴대폰: 필터 다섯 개를 버튼 하나로 접고 아래 시트로 연다 — 검색칸은 밖에 둔다 (감사 D3) */}
+            <button type="button" class="btn flt-btn" aria-expanded={fltOpen()} aria-controls="flt-sheet" onClick={() => setFltOpen((v) => !v)}>{fltLabel()}</button>
+            <Show when={fltOpen()}><div class="flt-back" aria-hidden="true" onClick={() => setFltOpen(false)} /></Show>
+            <div class="flt-sheet" id="flt-sheet" classList={{ open: fltOpen() }} role="group" aria-label={t("ctl.filters")}>
+            <div class="flt-sheet-hd"><b>{t("ctl.filters")}</b><button type="button" class="btn" onClick={() => setFltOpen(false)}>{t("ctl.done")}</button></div>
             <label><span class="lab">{t("ctl.market")}</span>
               <select value={marketVal()} disabled={loading()} onChange={(e) => { if (e.currentTarget.value !== marketVal()) { sfx?.play("click"); toggleMarket(); } }}>
                 <option value="stocks">{t("ctl.stocks")}</option>
@@ -1499,6 +1515,7 @@ export default function Dashboard(props: { lang: Lang }) {
                   onClick={() => { sfx?.play("click"); setSortDir(-sortDir()); }}>{sortDir() === -1 ? "↓" : "↑"}</button>
               </span>
             </label>
+            </div>
             <div class="search">
               <input
                 placeholder={t("ctl.search")}
@@ -1753,6 +1770,12 @@ export default function Dashboard(props: { lang: Lang }) {
                 </div>
                 <button type="button" class={"div-toggle" + (showDiv() ? " active" : "")} aria-pressed={showDiv()} onClick={() => { setShowDiv((v) => !v); if (lastChartData) drawChart(lastChartData); }}>{t("chart.divergence")}</button>
                 <button type="button" class={"div-toggle" + (showMention() ? " active" : "")} aria-pressed={showMention()} onClick={() => { setShowMention((v) => !v); drawMentions(); }}>{t("chart.mentions")}</button>
+              </div>
+              <div class="men-legend px-legend">
+                <span class="men-key"><i class="sw ma20"></i>{t("chart.legendMa20")}</span>
+                <span class="men-key"><i class="sw ma50"></i>{t("chart.legendMa50")}</span>
+                <span class="men-key"><i class="sw bb"></i>{t("chart.legendBb")}</span>
+                <Show when={showDiv()}><span class="men-key"><i class="div-sw">▲▼</i>{t("chart.legendDiv")}</span></Show>
               </div>
               <Show when={showMention()}>
                 <div class="men-legend">
