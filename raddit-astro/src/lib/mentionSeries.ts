@@ -27,6 +27,8 @@ export interface MentionSeries {
   b: Array<number | null>;
   /** 이력 시작 전 "보관소 추정" (#199) — 백필·보정이 끝난 종목만, 아니면 null */
   est: MentionEstimate | null;
+  /** 마지막 정시 스냅샷의 레딧 순위 — 그 시각 목록에 없었으면 null (상세 '레딧 지금', B1) */
+  rank: number | null;
 }
 
 /**
@@ -64,7 +66,7 @@ export const MENTION_SERIES = {
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
 function empty(ticker: string): MentionSeries {
-  return { ticker, K: SIGNAL.K, since: null, t: [], m: [], b: [], est: null };
+  return { ticker, K: SIGNAL.K, since: null, t: [], m: [], b: [], est: null, rank: null };
 }
 
 /** a(오름차순)에서 x 이상인 첫 인덱스 */
@@ -119,6 +121,8 @@ export function buildMentionSeries(db: DatabaseSync, ticker: string, opts: { day
     out.b.push(round1(b));
   }
   out.since = out.t[0] ?? null;
+  const rk = db.prepare("SELECT rank FROM mention_snap WHERE ticker = ? AND ts = ?").get(tk, last) as { rank: number } | undefined;
+  out.rank = rk ? Number(rk.rank) : null;
   out.est = buildEstimate(db, tk);
   return out;
 }

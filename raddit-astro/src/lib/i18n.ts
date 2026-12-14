@@ -380,7 +380,9 @@ const ko = {
   // ── 푸터 ──
   "footer.title": "데이터 수집 방식",
   "footer.li1": "ApeWisdom이 주요 주식 서브레딧을 30분마다 스캔해 대문자(AMD)·$ 접두사($aapl) 패턴으로 티커를 집계합니다. 이 서버가 새로고침마다 그 API와 Yahoo Finance를 대신 호출합니다 (2분 캐시).",
-  "footer.li2": "EU, IQ, API처럼 일반 단어·약어와 겹쳐 잘못 집계될 가능성이 높은 티커는 목록에서 자동으로 제외합니다.",
+  "footer.li2": "IT, IQ, API처럼 일반 단어·약어와 겹쳐 실제보다 많이 집계될 수 있는 티커에는 '단어 티커' 꼬리표를 붙입니다. 실제 종목 이야기일 수도 있어 숨기지 않고, 신호에서는 '강' 등급을 주지 않습니다.",
+  "tag.word": "단어 티커",
+  "tag.wordTitle": "일반 단어·약어와 겹쳐 실제보다 많이 집계될 수 있는 티커",
   "footer.disclaimer": "언급량은 관심도 지표일 뿐 투자 판단의 근거가 아닙니다. 페니주식은 변동성과 조작 위험이 큽니다.",
 
   // ── 디자인 C (#211) ──
@@ -777,7 +779,9 @@ const en: Record<MsgKey, string> = {
 
   "footer.title": "How the data is collected",
   "footer.li1": "ApeWisdom scans major stock subreddits every 30 minutes and counts tickers written in caps (AMD) or with a $ prefix ($aapl). This server calls that API and Yahoo Finance on each refresh (2-minute cache).",
-  "footer.li2": "Tickers that collide with common words or abbreviations, like EU, IQ and API, are excluded automatically because they are likely miscounted.",
+  "footer.li2": "Tickers that collide with common words or abbreviations, like IT, IQ and API, get a 'Word ticker' tag because they may be overcounted. They stay visible since the talk may be about the real stock, and they never get the Strong signal level.",
+  "tag.word": "Word ticker",
+  "tag.wordTitle": "Collides with a common word or abbreviation, so mentions may be overcounted",
   "footer.disclaimer": "Mention counts measure attention only. Penny stocks are highly volatile and prone to manipulation. Not financial advice.",
 
   "tab.rank": "Mention ranking",

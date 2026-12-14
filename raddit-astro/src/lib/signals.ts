@@ -18,6 +18,7 @@ import type { MentionItem, SpikeQuote } from "./upstream";
 import { checkNews, etDay, isMarketWindow, marketSession, SPIKE } from "./spike";
 import type { MarketSession } from "./spike";
 import { getDaily, peekFinraShortMap } from "./services";
+import { WORD_TICKERS } from "./wordTickers";
 import { kstTime } from "./tz";
 
 // ── 튜닝 상수 — 임계값 조정은 여기서만 (설계 §4·§5, 결정 D1~D10) ──
@@ -48,15 +49,8 @@ export const SIGNAL = {
   RING_KEEP_SEC: 2 * 3600,      // 가속 계산용 언급 링버퍼 (최근 2시간)
   EVENT_KEEP_SEC: 48 * 3600,    // 응답에 싣는 이벤트 이력
   NEWS_FRESH_SEC: 12 * 3600,
-  /**
-   * 단어형 티커 (D6: 제외가 아니라 꼬리표 + 강 등급 금지). 일반 단어와 겹쳐 잘못 집계되기
-   * 쉬운 것들 — 12-03 실측 상위권과 raddit-reddit 주석 예시에서 모았다. 실제 종목일 수도
-   * 있다(PR = Permian Resources).
-   */
-  WORD_TICKERS: new Set([
-    "IT", "ES", "YOU", "PR", "AGI", "ARR", "AM", "GOAT", "TIL", "ALL", "ONE", "ON", "SO",
-    "BIG", "RUN", "LOVE", "DD", "CEO", "EV", "AI", "OPEN", "NOW", "IQ",
-  ]),
+  /** 단어형 티커 (D6: 제외가 아니라 꼬리표 + 강 등급 금지). 화면 꼬리표와 같은 목록 — wordTickers.ts (B3) */
+  WORD_TICKERS,
   /**
    * 신호에서 아예 빼는 티커 (S4). 언급이 거의 전부 종목이 아닌 다른 뜻으로 확인된 것만 넣는다 —
    * 꼬리표(WORD_TICKERS)로는 '급증' 등급이 그대로 떠서 상위를 차지했다.
