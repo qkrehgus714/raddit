@@ -21,3 +21,10 @@ export function filterSummary(lang: Lang, f: FilterState): string {
   if (!parts.length) parts.push(translate(lang, "ctl.themeAll"));
   return [translate(lang, "ctl.filters"), ...parts].join(" · ");
 }
+
+/** 맨 위 숫자의 범위 글자 — "$5 미만 8종목" (점검 D5). 크립토거나 가격 필터가 없으면 "목록". */
+export function scopeText(lang: Lang, s: { market: string; maxPrice: number; n?: number }): string {
+  const under = s.market === "stocks" && s.maxPrice > 0;
+  if (under) return s.n != null ? translate(lang, "scope.underN", { p: s.maxPrice, n: s.n }) : translate(lang, "scope.under", { p: s.maxPrice });
+  return s.n != null ? translate(lang, "scope.listN", { n: s.n }) : translate(lang, "scope.list");
+}

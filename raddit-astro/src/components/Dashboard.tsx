@@ -7,7 +7,7 @@ import { computeDivergences } from "../lib/indicators";
 import { alignEstimate, alignMentions, overlayReadable, OVERLAY_MIN_BARS, OVERLAY_MIN_BARS_MONTH, signalDetailRange, toLineData, type MentionEstimateData, type MentionSeriesData, type OverlayPoint } from "../lib/mentionOverlay";
 import { SessionBandsPrimitive, computeIntradaySessions } from "../lib/sessionBands";
 import { BoundaryPrimitive, withAlpha } from "../lib/boundaryLine";
-import { filterSummary } from "../lib/filterSummary";
+import { filterSummary, scopeText } from "../lib/filterSummary";
 import { extSessionLabel, fmtPrice, fmtVol, sessionTag, stageName, type PriceSession } from "../lib/format";
 import { analysisText, errText, fmtInt, intlLocale, makeT, periodLabel, themeLabel, timeAgo as timeAgoL, type Lang, type MsgKey, type T } from "../lib/i18n";
 import LangToggle from "./LangToggle";
@@ -260,6 +260,8 @@ export default function Dashboard(props: { lang: Lang }) {
   // 레딧 언급 겹침 (#187) — 종목별 시간 언급 이력(/api/mention-series)을 봉 시각에 맞춰 왼쪽 축에
   const [showMention, setShowMention] = createSignal(true);
   const [mentionNote, setMentionNote] = createSignal("");
+  /** 범례 숫자(배율·상관)는 글자 대신 툴팁으로 (점검 D10) */
+  const [mentionTip, setMentionTip] = createSignal("");
   /** 언급 선을 실제로 그렸는가 — 범례·차트 높이·5분봉 전환 버튼을 여기에 맞춘다 */
   const [menDrawn, setMenDrawn] = createSignal(false);
   const [menSwitch, setMenSwitch] = createSignal(false);
@@ -493,6 +495,8 @@ export default function Dashboard(props: { lang: Lang }) {
     return r.length ? Math.max(...r.map(x => x.mentions)) : 1;
   });
 
+  /** 계기판 숫자의 범위 — "$5 미만 8종목" (점검 D5) */
+  const meterScope = () => scopeText(lang, { market: marketVal(), maxPrice: marketVal() === "stocks" ? Number(priceVal()) : 0, n: rows().length });
   const tiles = createMemo(() => {
     const r = filteredRows();
     const priced = r.filter((x: Row) => x.chg != null);
@@ -567,9 +571,9 @@ export default function Dashboard(props: { lang: Lang }) {
     menKSeries = chart.addSeries(LineSeries, { color: faint(cssVar("--mention-k")), lineWidth: 1, lineStyle: LineStyle.SparseDotted, ...menOpts });
     menBSeries = chart.addSeries(LineSeries, { color: faint(cssVar("--mention-b")), lineWidth: 1, lineStyle: LineStyle.Dashed, ...menOpts });
     menMSeries = chart.addSeries(LineSeries, { color: cssVar("--mention"), lineWidth: 2, ...menOpts });
-    // 보관소 추정(#199): 같은 눈금·같은 색을 40% 로 옅게, 가는 점선 — 실측(진한 실선)과 한눈에 갈린다.
+    // 보관소 추정(#199): 같은 눈금·같은 색을 70% 로, 점선 — 실측(진한 실선)보다 약하되 분명히 보이게.
     // 경계는 세로선 하나와 "← 추정 | 실측 →" 글자로 못박는다 (감사 D1)
-    menESeries = chart.addSeries(LineSeries, { color: withAlpha(cssVar("--mention"), EST_ALPHA), lineWidth: 1, lineStyle: LineStyle.Dotted, ...menOpts });
+    menESeries = chart.addSeries(LineSeries, { color: withAlpha(cssVar("--mention"), EST_ALPHA), lineWidth: 2, lineStyle: LineStyle.Dotted, ...menOpts });
     menBoundary = new BoundaryPrimitive(boundaryStyle());
     menMSeries.attachPrimitive(menBoundary);
     chart.priceScale(MEN_SCALE).applyOptions({ scaleMargins: { top: 0.08, bottom: 0.02 } });
@@ -581,7 +585,8 @@ export default function Dashboard(props: { lang: Lang }) {
     sessionBands = new SessionBandsPrimitive(cssVar("--session-tint"));
     candleSeries.attachPrimitive(sessionBands);
     divMarkers = createSeriesMarkers(candleSeries, []);
-    volSeries = chart.addSeries(HistogramSeries, { priceFormat: { type: "custom", formatter: fmtVol }, priceScaleId: "", color: cssVar("--bar") });
+    // 거래량 꼬리표는 가격 눈금을 덮는다 — 값은 툴팁으로 읽는다 (점검 D9)
+    volSeries = chart.addSeries(HistogramSeries, { priceFormat: { type: "custom", formatter: fmtVol }, priceScaleId: "", color: cssVar("--bar"), lastValueVisible: false, priceLineVisible: false });
     chart.priceScale("").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     // 오버레이(MA/BB)는 가격 스케일 자동범위 산정에서 제외 — 캔들 데이터만으로 Y축을 정해
     // 넓은 BB 밴드가 캔들을 찌그러뜨리는 것을 방지 (구 Canvas 차트와 동일 동작: 오버레이는 clip)
@@ -734,7 +739,7 @@ export default function Dashboard(props: { lang: Lang }) {
     if (baselineLine) { candleSeries.removePriceLine(baselineLine); baselineLine = null; }
     baselineLine = candleSeries.createPriceLine({
       price: baseline, color: cssVar("--ink-3"), lineStyle: LineStyle.Dashed, lineWidth: 1,
-      axisLabelVisible: true, title: isMin && data.prev_close ? t("chart.prevClose") : "",
+      axisLabelVisible: true, title: isMin && data.prev_close ? t("chart.prevClose") : t("chart.periodOpen"),
     });
     lastChartData = data;
 
@@ -776,7 +781,7 @@ export default function Dashboard(props: { lang: Lang }) {
   /** 언급 오버레이 눈금 id (#217) — "left"/"right" 가 아니면 숨은 오버레이 눈금이다 */
   const MEN_SCALE = "men";
   /** 보관소 추정선 불투명도 (감사 D1) */
-  const EST_ALPHA = 0.4;
+  const EST_ALPHA = 0.7; // 0.4 는 dev 에서 거의 안 보였다(ACHR·GME 일봉) — 실측(진한 실선)보다 약하되 분명히
   const boundaryStyle = () => ({ line: cssVar("--ink-3"), text: cssVar("--ink-2"), bg: cssVar("--card") });
   /** 평소·×3 기준선 색을 옅게 — #rrggbb(aa) 의 알파에 0.55 를 곱한다 */
   const faint = (c: string) => withAlpha(c, 0.55);
@@ -795,6 +800,7 @@ export default function Dashboard(props: { lang: Lang }) {
     const mine = mentionData && mentionData.ticker === dlgTicker() ? mentionData : null;
     const md = mine?.data ?? null;
     clearMentions();
+    setMentionTip("");
     if (!showMention()) { setMentionNote(""); return; }
     if (mine?.err) { setMentionNote(t("men.failed")); return; }
     if (!md) { setMentionNote(""); return; }
@@ -837,9 +843,10 @@ export default function Dashboard(props: { lang: Lang }) {
     }
     setMenDrawn(true);
     const estNote = estVals.length && md.est
-      ? t("men.estNote", { until: fmtMd(md.est.until), ratio: md.est.ratio.toFixed(2), corr: md.est.corr.toFixed(2) })
+      ? t("men.estNote", { until: fmtMd(md.est.until) })
         + (md.est.complete === false ? t("men.estPartial") : "")
       : "";
+    if (estVals.length && md.est) setMentionTip(t("men.estTip", { until: fmtMd(md.est.until), ratio: md.est.ratio.toFixed(2), corr: md.est.corr.toFixed(2) }));
     setMentionNote((data.range === "min" ? t("men.since", { since }) : t("men.sinceClose", { since })) + estNote);
   }
 
@@ -1355,7 +1362,7 @@ export default function Dashboard(props: { lang: Lang }) {
             <span>raddit<small>{t("hd.tag")}</small></span>
             <span class="sr"> — {marketVal() === "crypto" ? t("header.crypto") : t("header.stocks")}</span>
           </h1>
-          <div class="meter card" role="img" aria-label={t("hd.gaugeAria", { n: fmtInt(lang, hero().tracked) })} title={t("hd.gaugeNote")}>
+          <div class="meter card" role="img" aria-label={t("hd.gaugeAria", { n: fmtInt(lang, hero().tracked), scope: meterScope() })} title={t("hd.gaugeNote")}>
             <svg viewBox="0 0 118 66" aria-hidden="true">
               <defs><linearGradient id="hype-g"><stop offset="0" stop-color="var(--yel)" /><stop offset=".6" stop-color="var(--org)" /><stop offset="1" stop-color="var(--pink)" /></linearGradient></defs>
               <path d="M8 60a51 51 0 0 1 102 0" fill="none" stroke="var(--soft)" stroke-width="12" stroke-linecap="round" />
@@ -1366,7 +1373,7 @@ export default function Dashboard(props: { lang: Lang }) {
               </g>
             </svg>
             <div class="mt">
-              <div class="lbl">{t("hero.tracked")}</div>
+              <div class="lbl">{t("hero.tracked", { scope: meterScope() })}</div>
               <div class="val"><Roll v={rows().length ? fmtInt(lang, hero().tracked) : "–"} /></div>
               <div class="lbl">{t("hd.scanned", { n: scanned() ? fmtInt(lang, tiles().scanned) : "–" })}</div>
             </div>
@@ -1410,10 +1417,10 @@ export default function Dashboard(props: { lang: Lang }) {
           <span class="cycle" aria-hidden="true"><i classList={{ run: loading() || (sigLoading() && viewMode() === "signals") }} /></span>
         </nav>
 
-        {/* 요약 타일 — 게이지 밖의 숫자들 */}
-        <section class="stats ent" style={{ "--i": 2 }} aria-label={t("hero.aria")}>
+        {/* 요약 타일 — 게이지 밖의 숫자들. 목록(필터 통과 종목) 기준이라 전체 종목을 그리는 신호 탭에서는 숨긴다 (점검 D5) */}
+        <section hidden={activeTab() === "signals"} class="stats ent" style={{ "--i": 2 }} aria-label={t("hero.aria")}>
           <div class="stat">
-            <div class="k">{t("tile.topMentioned")}</div>
+            <div class="k">{t("tile.topMentioned", { scope: scopeText(lang, { market: marketVal(), maxPrice: tiles().maxPrice }) })}</div>
             <Show when={tiles().topClean} fallback={<b>–</b>}>{(c) => <b>{c().ticker} <span class="u"><Roll v={fmtInt(lang, c().mentions)} /></span></b>}</Show>
             <div class="s"><SessionBadge /></div>
           </div>
@@ -1653,8 +1660,8 @@ export default function Dashboard(props: { lang: Lang }) {
           <div class="head">
             <div>
               <h2>{t("board.signals")}</h2>
-              <p class="sub">{t("sig.note")}
-                {sigSession() ? <> · <span classList={{ "sig-session": true, night: sigSession() === "overnight" }}>{sessionLabel(sigSession()!)}</span></> : null}</p>
+              {/* 장외 세션 안내는 지도 카드 머리에 한 번만 (점검 D6) */}
+              <p class="sub">{t("sig.note")}</p>
             </div>
             <span class="hint">{t("hint.signals")}</span>
           </div>
@@ -1787,7 +1794,7 @@ export default function Dashboard(props: { lang: Lang }) {
                   <Show when={menEstDrawn()}>
                     <span class="men-key"><i class="sw e"></i>{t("chart.legendE")}</span>
                   </Show>
-                  <Show when={mentionNote()}><span class="men-note">{mentionNote()}
+                  <Show when={mentionNote()}><span class="men-note" title={mentionTip() || undefined}>{mentionNote()}
                     <Show when={menSwitch()}>{" "}<button type="button" class="men-switch" onClick={() => { autoRangeTicker = null; setDlgRange("min"); loadDetail(); }}>{t("chart.to5m")}</button></Show>
                   </span></Show>
                 </div>
