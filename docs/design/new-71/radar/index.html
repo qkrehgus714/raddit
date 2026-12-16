@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>raddit — 시안 C · Radar</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400;75..125,500;75..125,700;75..125,800&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* 시안 C · Radar — 지도가 곧 첫 화면. 점이 움직이는 걸 보다가 눌러서 들어간다.
+   왼쪽 줄 목록 + 꽉 찬 지도 + 아래 시간 막대. 고른 종목은 지난 24시간 궤적을 지도에 남긴다.
+   좁은 폭 글꼴(Archivo Condensed) 숫자, 면은 평평하게, 그림자·글로우 없음. */
+:root {
+  --bg: #100d08; --rail: #17140e; --line: #2c261a; --line-2: #3f3726;
+  --ink: #efe9dc; --ink-2: #b3aa94; --ink-3: #857d69;
+  --accent: #e0a63c; --accent-dim: #8a6a2c; --accent-bg: #2a2111;
+  --zone: #e0a63c10; --grid: #ffffff09; --vol: #b3aa9422;
+  --mention: #e6aa40; --mention-k: #e0763a99;
+  --f: "Archivo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
+  --mono: "Archivo", "Noto Sans KR", sans-serif;
+  --up: #3ed688; --down: #ff6478;
+  color-scheme: dark;
+}
+:root:lang(ko) { --up: #e0565c; --down: #5b8ee8; }
+:root[data-theme="light"] {
+  --bg: #f6f3ec; --rail: #ece7dc; --line: #d8d0bd; --line-2: #bfb59e;
+  --ink: #1b1912; --ink-2: #4d483b; --ink-3: #777060;
+  --accent: #96600a; --accent-dim: #c9a462; --accent-bg: #efe2c6;
+  --zone: #96600a12; --grid: #0000000b; --vol: #4d483b22;
+  --mention: #a06b0a; --mention-k: #b4501c99;
+  --up: #11a85a; --down: #e2364b;
+  color-scheme: light;
+}
+:root[data-theme="light"]:lang(ko) { --up: #d4383e; --down: #2f6fdd; }
+* { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--f); -webkit-font-smoothing: antialiased; }
+.num { font-variant-numeric: tabular-nums; font-stretch: 85%; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.up { color: var(--up); } .down { color: var(--down); } .flat { color: var(--ink-3); }
+
+.top { display: flex; align-items: center; gap: 20px; height: 48px; padding: 0 20px; border-bottom: 1px solid var(--line); }
+.word { font: 800 22px/1 var(--f); font-stretch: 112%; letter-spacing: -0.01em; }
+.word span { color: var(--accent); }
+.top .meta { color: var(--ink-3); font-size: 13px; }
+.top .sp { flex: 1; }
+.lang button { padding: 4px 8px; color: var(--ink-3); font-weight: 500; }
+.lang button[aria-pressed="true"] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
+
+.stage { display: grid; grid-template-columns: 330px minmax(0, 1fr); height: calc(100vh - 48px); min-height: 640px; }
+.rail { border-right: 1px solid var(--line); background: var(--rail); display: flex; flex-direction: column; min-height: 0; }
+.rail h2 { margin: 0; padding: 16px 18px 10px; font: 700 13px var(--f); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); display: flex; gap: 8px; align-items: baseline; }
+.rail h2 small { color: var(--ink-3); font-weight: 400; letter-spacing: 0; text-transform: none; }
+.sig { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 12px 18px; border-top: 1px solid var(--line); cursor: pointer; text-align: left; width: 100%; }
+.sig:hover { background: var(--bg); }
+.sig[aria-current="true"] { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
+.sig .tk { font: 800 20px/1.1 var(--f); font-stretch: 110%; }
+.sig .x { font: 700 26px/1 var(--f); font-stretch: 80%; color: var(--accent); text-align: right; }
+.sig .nm { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sig .row { grid-column: 1 / -1; display: flex; gap: 12px; font-size: 12.5px; color: var(--ink-2); align-items: baseline; }
+.sig .row .m { color: var(--ink); font-weight: 700; font-size: 15px; }
+.sig .row .r { margin-left: auto; }
+.sig .lv { font-size: 11px; color: var(--accent); border: 1px solid var(--accent-dim); padding: 0 5px; }
+.sig .lv.watch { border-style: dashed; }
+.rail .tail { margin-top: auto; padding: 12px 18px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 12px; }
+.rail .tail b { color: var(--ink-2); font-weight: 500; }
+.mini-list { padding: 0 18px 8px; font-size: 12.5px; color: var(--ink-2); }
+.mini-list div { display: flex; justify-content: space-between; padding: 3px 0; border-bottom: 1px dotted var(--line); }
+
+.field { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; }
+.mapbox { position: relative; min-height: 0; }
+.map-svg { width: 100%; height: 100%; display: block; }
+.map-svg .zone { fill: var(--zone); }
+.map-svg .grid { stroke: var(--grid); }
+.map-svg .tick, .map-svg .axis { fill: var(--ink-3); font: 12px var(--f); }
+.map-svg .c1 { stroke: var(--line-2); fill: none; stroke-dasharray: 2 4; }
+.map-svg .c3 { stroke: var(--accent); fill: none; stroke-width: 1.6; }
+.map-svg .c10 { stroke: var(--line-2); fill: none; stroke-dasharray: 8 6; }
+.map-svg .clabel { fill: var(--accent); font: 600 13px var(--f); }
+.map-svg .dot circle { fill: var(--ink-3); opacity: .5; }
+.map-svg .dot.watch circle { fill: var(--bg); stroke: var(--accent); stroke-width: 1.6; opacity: 1; }
+.map-svg .dot.surge circle, .map-svg .dot.strong circle { fill: var(--accent); opacity: 1; }
+.map-svg .dot.sel circle { stroke: var(--ink); stroke-width: 2.5; }
+.map-svg .lbl { fill: var(--ink); font: 700 14px var(--f); font-stretch: 105%; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
+.map-svg .trail { fill: none; stroke: var(--ink-2); stroke-width: 1.4; stroke-dasharray: 3 3; opacity: .8; }
+.map-svg .trail-h circle { fill: var(--ink-2); }
+.map-svg .trail-h text { fill: var(--ink-3); font: 11px var(--f); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+
+.readout { position: absolute; left: 60px; top: 18px; pointer-events: none; }
+.readout .t { font: 700 44px/1 var(--f); font-stretch: 80%; }
+.readout .d { color: var(--ink-3); font-size: 13px; margin-top: 4px; }
+.focus { position: absolute; right: 24px; bottom: 56px; width: 300px; background: var(--rail); border: 1px solid var(--line-2); padding: 14px 16px; }
+.focus .h { display: flex; align-items: baseline; gap: 10px; }
+.focus .tk { font: 800 24px var(--f); font-stretch: 110%; }
+.focus .px { margin-left: auto; font: 700 18px var(--f); font-stretch: 85%; }
+.focus dl { display: grid; grid-template-columns: repeat(3, 1fr); margin: 10px 0; gap: 4px; }
+.focus dt { color: var(--ink-3); font-size: 11.5px; }
+.focus dd { margin: 0; font: 700 20px var(--f); font-stretch: 85%; }
+.focus .go { display: block; width: 100%; text-align: left; padding: 9px 0 0; border-top: 1px solid var(--line); color: var(--accent); font-weight: 700; }
+
+.timebar { display: grid; grid-template-columns: auto 1fr auto; gap: 16px; align-items: center; padding: 10px 20px; border-top: 1px solid var(--line); }
+.play { width: 34px; height: 34px; border: 1px solid var(--line-2); display: grid; place-items: center; }
+.play svg { width: 12px; height: 12px; fill: var(--ink); }
+.track { position: relative; height: 34px; }
+.track .base { position: absolute; left: 0; right: 0; top: 16px; height: 1px; background: var(--line-2); }
+.track .fill { position: absolute; left: 0; top: 15px; height: 3px; background: var(--accent); }
+.track .hr { position: absolute; top: 12px; width: 1px; height: 9px; background: var(--line-2); }
+.track .hl { position: absolute; top: 22px; font-size: 11px; color: var(--ink-3); transform: translateX(-50%); }
+.track .knob { position: absolute; top: 9px; width: 3px; height: 16px; background: var(--ink); transform: translateX(-1px); }
+.timebar .lg { display: flex; gap: 14px; color: var(--ink-3); font-size: 12px; }
+.lg i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+.lg .a { background: var(--accent); } .lg .w { border: 1.5px solid var(--accent); } .lg .n { background: var(--ink-3); opacity: .5; }
+
+/* 상세 */
+.dstage { display: grid; grid-template-columns: minmax(0, 1fr) 420px; min-height: calc(100vh - 48px); }
+.dmain { min-width: 0; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+.dh { display: flex; gap: 22px; align-items: baseline; padding: 16px 22px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.dh .back { color: var(--ink-3); text-decoration: none; font-size: 13px; }
+.dh .tk { font: 800 38px/1 var(--f); font-stretch: 112%; }
+.dh .nm { color: var(--ink-3); }
+.dh .px { font: 700 30px/1 var(--f); font-stretch: 85%; }
+.dh .chg { font: 700 18px var(--f); font-stretch: 85%; }
+.dh .x { margin-left: auto; font: 700 40px/1 var(--f); font-stretch: 80%; color: var(--accent); }
+.dh .x small { font-size: 13px; color: var(--ink-3); font-weight: 400; font-stretch: 100%; display: block; text-align: right; }
+.ctl { display: flex; gap: 18px; padding: 10px 22px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--ink-3); }
+.seg { display: flex; border: 1px solid var(--line-2); }
+.seg button { padding: 5px 12px; color: var(--ink-3); font-weight: 500; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.key i { display: inline-block; width: 16px; border-top: 2px solid var(--mention); vertical-align: 4px; margin-right: 5px; }
+.key i.b { border-top: 1px dashed var(--ink-3); } .key i.k { border-top: 1px dotted var(--mention-k); }
+.chart { flex: 1; min-height: 520px; }
+.dside { display: flex; flex-direction: column; min-width: 0; }
+.dside h3 { margin: 0; padding: 14px 18px 8px; font: 700 13px var(--f); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); }
+.trailmap { height: 300px; border-bottom: 1px solid var(--line); position: relative; }
+.stats { display: grid; grid-template-columns: repeat(2, 1fr); border-bottom: 1px solid var(--line); }
+.stats div { padding: 10px 18px; border-top: 1px solid var(--line); }
+.stats div:nth-child(odd) { border-right: 1px solid var(--line); }
+.stats dt { color: var(--ink-3); font-size: 12px; }
+.stats dd { margin: 0; font: 700 26px/1.1 var(--f); font-stretch: 85%; }
+.posts { list-style: none; padding: 0; margin: 0; }
+.posts li { padding: 9px 18px; border-top: 1px solid var(--line); }
+.posts a { text-decoration: none; display: block; font-size: 13.5px; line-height: 1.4; }
+.posts a:hover { color: var(--accent); }
+.posts small { color: var(--ink-3); font-size: 11.5px; }
+.disc { color: var(--ink-3); font-size: 12px; padding: 12px 18px; border-top: 1px solid var(--line); margin-top: auto; }
+
+@media (max-width: 760px) {
+  .top { padding: 0 14px; gap: 10px; }
+  .top .meta.hide { display: none; }
+  .stage { display: flex; flex-direction: column; height: auto; min-height: 0; }
+  .field { order: 1; grid-template-rows: auto auto; }
+  .mapbox { height: 420px; }
+  .rail { order: 2; border-right: 0; border-top: 1px solid var(--line); }
+  .readout { left: 52px; top: 10px; } .readout .t { font-size: 28px; }
+  .focus { position: static; width: auto; border-width: 1px 0 0; }
+  .timebar { grid-template-columns: auto 1fr; padding: 8px 14px; }
+  .timebar .lg { grid-column: 1 / -1; flex-wrap: wrap; }
+  .dstage { display: block; }
+  .dmain { border-right: 0; }
+  .dh { padding: 12px 14px; gap: 10px 14px; }
+  .dh .tk { font-size: 30px; } .dh .px { font-size: 24px; } .dh .x { font-size: 30px; }
+  .ctl { padding: 8px 14px; }
+  .chart { min-height: 340px; height: 340px; flex: none; }
+  .trailmap { height: 280px; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="word">rad<span>dit</span></span>
+  <span class="meta" id="sess"></span>
+  <span class="meta hide" id="upd"></span>
+  <span class="sp"></span>
+  <span class="lang" id="lang"></span>
+</header>
+<main id="app"></main>
+<script src="../shared/data.js"></script>
+<script src="../shared/engine.js"></script>
+<script src="../shared/lwc.js"></script>
+<script>
+const { D, S, fmt, lang, player } = R;
+const ko = lang === "ko";
+const qs = new URLSearchParams(location.search);
+const view = qs.get("view") || "main";
+let sel = qs.get("tk") || "BYND";
+document.getElementById("sess").textContent = S.overnight;
+document.getElementById("upd").textContent = `${D.snap.generated_at} KST · 194 ${S.scanned}`;
+document.getElementById("lang").innerHTML = ["ko", "en"].map(l => `<button aria-pressed="${l === lang}" onclick="const u=new URL(location.href);u.searchParams.set('lang','${l}');location.href=u">${l.toUpperCase()}</button>`).join("");
+const app = document.getElementById("app");
+const NF = D.map.frames.length;
+
+function timebar() {
+  const span = 24, f0 = NF - 1 - span;
+  const hrs = []; for (let f = f0; f <= NF - 1; f++) { const pct = (f - f0) / span * 100; hrs.push(`<span class="hr" style="left:${pct}%"></span>${(NF - 1 - f) % 6 === 0 ? `<span class="hl" style="left:${pct}%">${fmt.kst(D.map.frames[f])}</span>` : ""}`); }
+  return `<div class="timebar">
+    <button class="play" id="play" aria-label="${S.replay}"><svg viewBox="0 0 12 12"><path id="pi" d="M2 1l9 5-9 5z"/></svg></button>
+    <div class="track" id="track" role="slider" aria-label="${ko ? "시간" : "time"}" tabindex="0"><span class="base"></span><span class="fill" id="tfill"></span>${hrs.join("")}<span class="knob" id="knob"></span></div>
+    <div class="lg"><span><i class="a"></i>${S.surge}</span><span><i class="w"></i>${S.watch}</span><span><i class="n"></i>${ko ? "그 밖" : "other"}</span><span>${ko ? "1시간 = 1.4초 · 등속" : "1 h = 1.4 s · constant speed"}</span></div>
+  </div>`;
+}
+function wireTimebar() {
+  const span = 24, f0 = NF - 1 - span, track = document.getElementById("track");
+  const fill = document.getElementById("tfill"), knob = document.getElementById("knob"), pi = document.getElementById("pi");
+  player.on(s => { const pct = Math.max(0, (s.head - f0) / span * 100); fill.style.width = pct + "%"; knob.style.left = pct + "%"; pi.setAttribute("d", player.playing ? "M2 1h3v10H2zM7 1h3v10H7z" : "M2 1l9 5-9 5z"); });
+  const seekAt = (x) => { const r = track.getBoundingClientRect(); player.seek(f0 + Math.max(0, Math.min(1, (x - r.left) / r.width)) * span); };
+  track.addEventListener("pointerdown", e => { seekAt(e.clientX); const mv = ev => seekAt(ev.clientX); window.addEventListener("pointermove", mv); window.addEventListener("pointerup", () => window.removeEventListener("pointermove", mv), { once: true }); });
+  document.getElementById("play").onclick = () => player.playing ? player.pause() : player.play();
+}
+
+function mainView() {
+  app.innerHTML = `
+  <div class="stage">
+    <aside class="rail">
+      <h2>${S.signals} <small>${D.items.length} · ${ko ? "평소의 3배 이상" : "≥3× usual"}</small></h2>
+      ${D.items.map(i => `<button class="sig" data-tk="${i.ticker}" aria-current="${i.ticker === sel}">
+        <span><span class="tk">${i.ticker}</span></span><span class="x num">${fmt.x(i.ratio)}</span>
+        <span class="nm">${i.name}</span><span class="lv ${i.level}">${R.levelName(i.level)}</span>
+        <span class="row"><span><span class="m num live-m" data-tk="${i.ticker}">${i.mentions}</span> / ${fmt.n(i.baseline, 1)}</span><span>${S[i.stage]}</span><span class="r num">${fmt.usd(i.price)} <span class="${fmt.dir(i.p1)}">${fmt.pct(i.p1)}</span></span></span>
+      </button>`).join("")}
+      <h2 style="border-top:1px solid var(--line)">${S.recent7} <small>${D.history7d.length}</small></h2>
+      <div class="mini-list">${D.history7d.slice(3, 8).map(h => `<div><span>${h.ticker} ${fmt.x(h.ratio)}</span><span>${fmt.kst(h.detected_at, true)}</span></div>`).join("")}</div>
+      <div class="tail">${ko ? "<b>레딧 밖 급등</b> " : "<b>Moving without Reddit</b> "}${D.unrelated.slice(0, 3).map(u => `${u.ticker} <span class="${fmt.dir(u.p1)}">${fmt.pct(u.p1)}</span>`).join(" · ")}<br>${S.disclaimer}</div>
+    </aside>
+    <section class="field">
+      <div class="mapbox" id="map">
+        <div class="readout"><div class="t num" id="clk"></div><div class="d" id="clkd"></div></div>
+      </div>
+      <div class="focus" id="focus"></div>
+      ${timebar()}
+    </section>
+  </div>`;
+  let svg;
+  const draw = () => { if (svg) svg.remove(); svg = R.drawMap({ el: document.getElementById("map"), label: ["NVDA", "SPY", "TSLA", "ORCL", "QQQ", "MU"], sel, trail: sel, trailHours: 24, pad: { l: 52, r: 28, t: innerWidth > 760 ? 96 : 70, b: 36 } }); document.getElementById("map").prepend(svg); };
+  draw();
+  const clk = document.getElementById("clk"), clkd = document.getElementById("clkd");
+  const lives = [...document.querySelectorAll(".live-m")];
+  player.on(s => {
+    clk.textContent = fmt.kst(s.ts) + " KST";
+    clkd.textContent = s.head >= NF - 1 ? (ko ? "가장 최근 시각" : "latest hour") : `${Math.ceil(NF - 1 - s.head)}${S.hrs_ago} · ${ko ? "다시 보기" : "replay"}`;
+    lives.forEach(e => e.textContent = Math.round(s.get(e.dataset.tk).m));
+    const fm = document.getElementById("fm"); if (fm) { const v = s.get(sel); fm.textContent = Math.round(v.m); document.getElementById("fx").textContent = fmt.x(v.ratio); }
+  });
+  const focus = () => {
+    const i = D.items.find(x => x.ticker === sel);
+    document.getElementById("focus").innerHTML = `<div class="h"><span class="tk">${i.ticker}</span><span class="flat">${S[i.stage]}</span><span class="px num">${fmt.usd(i.price)}</span><span class="${fmt.dir(i.p1)} num">${fmt.pct(i.p1)}</span></div>
+      <dl><div><dt>${ko ? "지금" : "now"}</dt><dd class="num" id="fm">${i.mentions}</dd></div><div><dt>${S.usual}</dt><dd class="num">${fmt.n(i.baseline, 1)}</dd></div><div><dt>${ko ? "배수" : "×"}</dt><dd class="num" id="fx" style="color:var(--accent)">${fmt.x(i.ratio)}</dd></div></dl>
+      <div class="flat" style="font-size:12px;margin-bottom:8px">${ko ? "점선 = 지난 24시간 궤적 · 레딧 순위" : "dashed = last 24h path · Reddit rank"} ${i.rank_24h_ago} → ${i.rank}</div>
+      <button class="go" onclick="go('${D.detail[i.ticker] ? i.ticker : "BYND"}')">${S.open_detail} →</button>`;
+  };
+  focus();
+  document.querySelectorAll(".sig").forEach(b => b.onclick = () => { sel = b.dataset.tk; document.querySelectorAll(".sig").forEach(x => x.setAttribute("aria-current", x === b)); listenersReset(); });
+  function listenersReset() { location.search = new URLSearchParams({ ...Object.fromEntries(qs), tk: sel }).toString(); }
+  wireTimebar();
+}
+
+function detailView(tk, iv = "5m") {
+  const i = D.items.find(x => x.ticker === tk), dd = D.detail[tk], ml = D.live[tk];
+  app.innerHTML = `
+  <div class="dstage">
+    <section class="dmain">
+      <div class="dh"><a class="back" href="?lang=${lang}&theme=${R.theme}&tk=${tk}${R.still ? "&still=1" : ""}">${ko ? "← 지도" : "← Map"}</a><span class="tk">${tk}</span><span class="nm">${dd.name}</span><span class="px num">${fmt.usd(i.price)}</span><span class="chg num ${fmt.dir(i.p1)}">${fmt.pct(i.p1)}</span><span class="x num">${fmt.x(i.ratio)}<small>${R.levelName(i.level)} · ${S[i.stage]}</small></span></div>
+      <div class="ctl"><div class="seg"><button aria-pressed="${iv === "5m"}" data-iv="5m">${S.m5}</button><button aria-pressed="${iv === "1d"}" data-iv="1d">${S.day}</button></div>
+        <span class="key"><i></i>${S.mention_line}</span><span class="key"><i class="b"></i>${S.base_line}</span><span class="key"><i class="k"></i>${S.k3}</span><span>${ko ? "봉 = 가격(참고) · 한국시간" : "candles = price (ref.) · KST"}</span></div>
+      <div class="chart" id="big"></div>
+    </section>
+    <aside class="dside">
+      <h3>${ko ? "지도 위 궤적 · 지난 24시간" : "Path on the map · last 24h"}</h3>
+      <div class="trailmap" id="tmap"></div>
+      <h3>${S.reddit_now}</h3>
+      <dl class="stats" style="margin:0"><div><dt>${S.mentions24}</dt><dd class="num">${ml[0]}</dd></div><div><dt>${S.usual}</dt><dd class="num">${ml[1]}</dd></div><div><dt>${S.rank}</dt><dd class="num">#${ml[2]}</dd></div><div><dt>${S.vs24}</dt><dd class="num">#${i.rank_24h_ago}</dd></div></dl>
+      <h3>${S.posts}</h3>
+      <ul class="posts">${dd.posts.slice(0, 5).map(p => `<li><a href="${p.url}" target="_blank" rel="noopener">${p.title}</a><small>r/${p.subreddit} · ${fmt.ago(p.ts)}</small></li>`).join("")}</ul>
+      <div class="disc">${S.disclaimer}</div>
+    </aside>
+  </div>`;
+  R.drawChart({ el: document.getElementById("big"), ticker: tk, interval: iv, fontSize: 12 });
+  R.drawMap({ el: document.getElementById("tmap"), label: [tk], sel: tk, trail: tk, trailHours: 24, pad: { l: 40, r: 16, t: 14, b: 30 } });
+  app.querySelectorAll(".seg button").forEach(b => b.onclick = () => detailView(tk, b.dataset.iv));
+}
+function go(tk) { const u = new URL(location.href); u.searchParams.set("view", "detail"); u.searchParams.set("tk", tk); location.href = u; }
+if (view === "detail") detailView(qs.get("tk") || "BYND", qs.get("iv") || "5m"); else mainView();
+player.start();
+</script>
+</body>
+</html>
