@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  domainOf, endAnchored, labelCap, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths, type LabelPt,
+  domainOf, endAnchored, labelCap, linePath, listAt, makeScale, labelCands, placeLabels, ratioCurve, ratioOf, sparkPaths, type LabelPt,
 } from "./mentionMap";
 import type { MentionHistory } from "./mentionHistory";
 
@@ -155,5 +155,30 @@ describe("linePath", () => {
   it("값이 모두 같아도 NaN 이 없고, 2개 미만이면 빈 경로", () => {
     expect(linePath([5, 5], 100, 40)).not.toContain("NaN");
     expect(linePath([5], 100, 40)).toBe("");
+  });
+});
+
+describe("labelCands — 이름 붙은 점이 적으면 언급 상위에 흐린 이름 (점검 D4)", () => {
+  const p = (tk: string, m: number, lv: string | null = null, sig = false) => ({ tk, m, lv, sig, ratio: 1 });
+  it("신호·관찰이 3개 이상이면 그것만", () => {
+    const r = labelCands([p("A", 5, "surge", true), p("B", 4, "watch"), p("C", 3, "watch"), p("D", 99)], null, false);
+    expect(r.map(c => c.tk)).toEqual(["A", "B", "C"]);
+    expect(r.every(c => !c.faint)).toBe(true);
+  });
+  it("3개 미만이면 나머지 중 언급 상위 5개를 흐리게 더한다", () => {
+    const pts = [p("S", 5, "surge", true), ...["a", "b", "c", "d", "e", "f", "g"].map((tk, i) => p(tk, 10 + i))];
+    const r = labelCands(pts, null, false);
+    expect(r.filter(c => !c.faint).map(c => c.tk)).toEqual(["S"]);
+    expect(r.filter(c => c.faint).map(c => c.tk)).toEqual(["g", "f", "e", "d", "c"]);
+  });
+  it("흐린 이름은 신호·선택보다 우선순위가 낮다", () => {
+    const r = labelCands([p("S", 1, "surge", true), p("big", 500)], "S", true);
+    const s = r.find(c => c.tk === "S")!, b = r.find(c => c.tk === "big")!;
+    expect(s.prio).toBeGreaterThan(b.prio);
+  });
+  it("좁은 화면은 관찰을 세지 않고, 흐린 이름은 3개까지", () => {
+    const r = labelCands([p("W1", 5, "watch"), p("W2", 5, "watch"), p("W3", 5, "watch"), p("x", 9)], null, true);
+    expect(r.map(c => c.tk)).toEqual(["x", "W1", "W2"]);
+    expect(r.every(c => c.faint)).toBe(true);
   });
 });

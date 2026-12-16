@@ -23,7 +23,7 @@ import {
   type Glide, type XY,
 } from "../lib/mapMotion";
 import {
-  domainOf, endAnchored, labelCap, levelAt, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths,
+  domainOf, endAnchored, labelCands, labelCap, levelAt, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths,
   type Box, type ListItem,
 } from "../lib/mentionMap";
 import { fmtPrice, sessionTag, stageDesc, stageName, type PriceSession, type Stage } from "../lib/format";
@@ -459,18 +459,21 @@ export default function SignalMap(props: {
       if (m == null || b == null) return [];
       const lv = levelAt(h, tk, i), sig = lv === "strong" || lv === "surge";
       const isNew = i > 0 && h.m[tk][i - 1] == null;
-      return [{ tk, x: s.x(b), y: s.y(m), r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, isNew, ratio: ratioOf(m, b, h.K) }];
+      return [{ tk, m, x: s.x(b), y: s.y(m), r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, isNew, ratio: ratioOf(m, b, h.K) }];
     });
   });
   const labelAt = createMemo(() => {
-    // 좁은 화면은 신호·선택 종목만 이름을 단다(관찰까지 달면 점을 덮는다)
+    // 좁은 화면은 신호·선택 종목만 이름을 단다(관찰까지 달면 점을 덮는다).
+    // 이름 붙은 점이 3개 미만이면 언급 상위에 흐린 이름을 더한다 (점검 D4)
     const narrow = box().W < 500;
-    const cand = pts().filter(p => p.sig || p.tk === sel() || (!narrow && p.lv === "watch"));
-    return placeLabels(cand.map(p => ({ id: p.tk, x: p.x, y: p.y, r: p.r,
-      prio: (p.tk === sel() ? 1e6 : 0) + (p.sig ? 1e4 : 0) + p.ratio })), box(),
+    const cand = labelCands(pts(), sel(), narrow);
+    const ids = new Set(cand.map(c => c.tk));
+    return placeLabels(cand.map(p => ({ id: p.tk, x: p.x, y: p.y, r: p.r, prio: p.prio })), box(),
       { max: labelCap(box().W), blocked: statics()?.blocked ?? [],
-        dots: pts().filter(p => p.sig || p.lv === "watch").map(p => ({ id: p.tk, x: p.x, y: p.y, r: p.r })) });
+        dots: pts().filter(p => p.sig || p.lv === "watch" || ids.has(p.tk)).map(p => ({ id: p.tk, x: p.x, y: p.y, r: p.r })) });
   });
+  /** 흐린 이름(언급 상위 보충) 종목 */
+  const faintLab = createMemo(() => new Set(labelCands(pts(), sel(), box().W < 500).filter(c => c.faint).map(c => c.tk)));
   const ptAt = createMemo(() => new Map(pts().map(p => [p.tk, p])));
   /** 라벨 위치 = 정수 시각 배치 + (보간 위치 − 정수 시각 위치) */
   const labelPos = (tk: string) => {
@@ -657,7 +660,7 @@ export default function SignalMap(props: {
                   <For each={hist()!.tickers}>{(tk) => {
                     const l = () => labelPos(tk), p = () => ptAt().get(tk);
                     return <Show when={l()}>
-                      <text classList={{ lab: true, q: !p()?.sig }} x={l()!.x} y={l()!.y} style={{ opacity: l()!.op }}>{tk}</text>
+                      <text classList={{ lab: true, q: !p()?.sig, faint: faintLab().has(tk) }} x={l()!.x} y={l()!.y} style={{ opacity: l()!.op }}>{tk}</text>
                       <Show when={p()?.isNew && p()?.sig}><text class="newtag" x={l()!.x} y={l()!.y - 13} style={{ opacity: l()!.op }}>NEW</text></Show>
                     </Show>;
                   }}</For>

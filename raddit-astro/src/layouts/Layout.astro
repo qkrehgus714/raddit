@@ -381,6 +381,8 @@ const description = translate(lang, "page.description");
   .smap-svg .diag.k { stroke: var(--org); stroke-opacity: 1; stroke-width: 2.5; stroke-dasharray: 8 6; }
   .smap-svg .zone { fill: var(--org); opacity: .11; }
   .smap-svg .dl { fill: var(--ink-3); font: 10px var(--mono); } .smap-svg .dl.k { fill: var(--org); font: 800 12px var(--f); }
+  /* 기준선 글자가 선·점과 겹쳐 끊겨 보이지 않게 카드색 테두리 (점검 D7) — 점 이름(.lab)과 같은 방식 */
+  .smap-svg .dl { paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
   .smap-svg .pt-g { cursor: pointer; }
   .smap-svg .hit { fill: transparent; }
   .smap-svg .pt { fill: var(--pur); stroke: var(--bd); stroke-width: 1.5; transition: fill .3s; }
@@ -390,6 +392,7 @@ const description = translate(lang, "page.description");
   .smap-svg .pt.sel { stroke-width: 3.5; }
   .smap-svg .lab { fill: var(--ink); font: 800 11px var(--f); pointer-events: none; paint-order: stroke; stroke: var(--card); stroke-width: 3px; }
   .smap-svg .lab.q { fill: var(--ink-2); font-weight: 600; }
+  .smap-svg .lab.faint { fill: var(--ink-3); font-weight: 500; } /* 신호가 적을 때 보충한 언급 상위 이름 (점검 D4) */
   .smap-svg .newtag { fill: var(--org); font: 800 10px var(--f); letter-spacing: .05em; pointer-events: none; }
   .smap-svg .trail { fill: none; stroke: var(--pur); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-opacity: .5; pointer-events: none; }
   .smap-svg .trail.lv-s { stroke: var(--pink); }
@@ -481,8 +484,6 @@ const description = translate(lang, "page.description");
   .sig-unrel-btn { margin-bottom: 10px; }
   .sig-unrel-btn .cnt { opacity: .75; margin-left: 2px; }
   .sig-unrel .tbl-x { background: var(--card); border: 2px solid var(--bd); border-radius: var(--r); box-shadow: var(--sh); padding: 4px 12px; }
-  .sig-session { font: 600 12px var(--mono); }
-  .sig-session.night { color: var(--bg); background: var(--ink); border-radius: 99px; padding: 1px 8px; }
 
   /* ── 급증 토스트 ── */
   .toast { position: fixed; left: 50%; top: 18px; z-index: 60; transform: translate(-50%, calc(-100% - 40px)); visibility: hidden; background: var(--org); color: #fff; border: 2px solid var(--bd); border-radius: 16px; box-shadow: var(--sh);
@@ -525,7 +526,7 @@ const description = translate(lang, "page.description");
   .men-legend .sw { display: inline-block; width: 16px; height: 0; border-top: 3px solid var(--mention); }
   .men-legend .sw.b { border-top: 2px dashed var(--mention-b); }
   .men-legend .sw.k { border-top: 3px dotted var(--mention-k); }
-  .men-legend .sw.e { border-top: 2px dotted color-mix(in srgb, var(--mention) 40%, transparent); }
+  .men-legend .sw.e { border-top: 3px dotted color-mix(in srgb, var(--mention) 70%, transparent); }
   .men-legend .sw.ma20 { border-top: 2px solid var(--accent); }
   .men-legend .sw.ma50 { border-top: 2px solid var(--ma-slow); }
   .men-legend .sw.bb { border-top: 1px solid var(--ink-3); }
@@ -591,6 +592,11 @@ const description = translate(lang, "page.description");
   footer ul { margin: 0 0 12px; padding-left: 18px; display: grid; gap: 4px; }
 
   /* ── 반응형 ── */
+  /* 머리: 1081~1240px 에서 계기판이 부제·세션 배지를 덮었다(점검 B4, EN 이 더 심함) — 계기판을 둘째 줄로 내리는 폭을 올린다 */
+  @media (max-width: 1240px) {
+    .hd { grid-template-columns: 1fr auto; }
+    .meter { grid-column: 1 / -1; justify-self: stretch; order: 3; }
+  }
   @media (max-width: 1080px) {
     .lbh { display: none; }
     .lb { grid-template-columns: 56px minmax(0, 1fr) auto; grid-template-areas: "m w p" "h h h" "x x x"; }
@@ -599,8 +605,6 @@ const description = translate(lang, "page.description");
     .sig-panel { min-height: 0; }
     .sig-panel-in { position: static; }
     .sig-scroll { max-height: min(560px, 64vh); }
-    .hd { grid-template-columns: 1fr auto; }
-    .meter { grid-column: 1 / -1; justify-self: stretch; order: 3; }
     .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
   @media (max-width: 760px) {
