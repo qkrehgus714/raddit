@@ -223,16 +223,13 @@
       const t0 = pts.length ? pts[0].t : 0;
       ms.t.forEach((t, i) => { if (t >= t0 - 3600) { mser.push({ time: t + shift, value: ms.m[i] }); bser.push({ time: t + shift, value: ms.b[i] }); kser.push({ time: t + shift, value: 3 * (ms.b[i] + ms.K) - ms.K }); } });
     } else {
-      const byDay = new Map();
-      if (ms.est) ms.est.t.forEach((t, i) => byDay.set(Math.floor(t / 86400), { m: ms.est.m[i] * 24 / 24, b: null }));
-      ms.t.forEach((t, i) => byDay.set(Math.floor(t / 86400), { m: ms.m[i], b: ms.b[i] }));
-      const days = new Set(pts.map((p) => Math.floor(p.t / 86400)));
-      [...byDay.entries()].sort((a, b) => a[0] - b[0]).forEach(([d, v]) => {
-        if (!days.has(d)) return;
-        const p = pts.find((q) => Math.floor(q.t / 86400) === d);
-        mser.push({ time: p.t + shift, value: v.m });
-        if (v.b != null) bser.push({ time: p.t + shift, value: v.b });
-      });
+      // 일봉: 각 날 정규장 마감 시각(시가 + 6.5시간) 직전의 실제 수집값(24시간 합)만 쓴다. 추정 일별 값은 단위가 달라 섞지 않는다.
+      let j = 0;
+      for (const p of pts) {
+        const close = p.t + 23400;
+        while (j + 1 < ms.t.length && ms.t[j + 1] <= close) j++;
+        if (ms.t[j] <= close && close - ms.t[j] <= 3 * 3600) { mser.push({ time: p.t + shift, value: ms.m[j] }); bser.push({ time: p.t + shift, value: ms.b[j] }); }
+      }
     }
     const ment = chart.addSeries(LW.LineSeries, { priceScaleId: "left", priceFormat: { type: "price", precision: 0, minMove: 1 }, color: css("--mention"), lineWidth: 2, lineType: iv === "5m" ? 1 : 0, lastValueVisible: true, priceLineVisible: false, title: lang === "ko" ? "언급" : "mentions" });
     ment.setData(mser);
