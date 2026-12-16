@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>raddit — 시안 A · Tape</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* 시안 A · Tape — 거래 단말기처럼 촘촘한 한 화면. 1px 선·각진 칸·고정폭 숫자, 그림자·둥근 카드·그라데이션 없음.
+   색은 예전 운영 어두운 갈색-검정 + 금색을 그대로 쓴다. */
+:root {
+  --bg: #120f0a; --pane: #17140e; --pane-2: #1d1912; --line: #2e2819; --line-2: #3d3522;
+  --ink: #ece7db; --ink-2: #b0a893; --ink-3: #847c68;
+  --accent: #d9a03a; --accent-2: #c08718; --accent-bg: #2a2212;
+  --mention: #e2a33a; --mention-k: #e0763a99; --grid: #ffffff0a; --vol: #b0a89322;
+  --zone: #d9a03a14; --sel: #d9a03a;
+  --mono: "IBM Plex Mono", ui-monospace, "Malgun Gothic", monospace;
+  --sans: "IBM Plex Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+  --up: #3ed688; --down: #ff6478;
+  color-scheme: dark;
+}
+:root:lang(ko) { --up: #e0565c; --down: #5b8ee8; }
+:root[data-theme="light"] {
+  --bg: #f4f1ea; --pane: #fbfaf6; --pane-2: #f1ede3; --line: #ddd6c6; --line-2: #c9c0ac;
+  --ink: #1c1a14; --ink-2: #4f4a3e; --ink-3: #756f60;
+  --accent: #8a5a06; --accent-2: #a06b0a; --accent-bg: #f1e6cd;
+  --mention: #a06b0a; --mention-k: #b4501c99; --grid: #0000000a; --vol: #5c574b22;
+  --zone: #a06b0a14; --sel: #8a5a06;
+  --up: #11a85a; --down: #e2364b;
+  color-scheme: light;
+}
+:root[data-theme="light"]:lang(ko) { --up: #d4383e; --down: #2f6fdd; }
+
+* { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.4 var(--sans); -webkit-font-smoothing: antialiased; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+a { color: inherit; text-decoration: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 상단 상태줄 */
+.bar { display: flex; align-items: center; gap: 0; border-bottom: 1px solid var(--line); background: var(--pane); height: 34px; font-family: var(--mono); font-size: 12px; }
+.bar > * { padding: 0 14px; height: 100%; display: flex; align-items: center; border-right: 1px solid var(--line); white-space: nowrap; }
+.brand { font-weight: 600; letter-spacing: .02em; color: var(--accent); }
+.brand b { color: var(--ink); font-weight: 600; }
+.bar .grow { flex: 1; border-right: 0; }
+.sess { color: var(--ink-2); gap: 8px; }
+.sess i { width: 7px; height: 7px; background: var(--accent); display: inline-block; }
+.lang { gap: 2px; padding: 0 6px; }
+.lang button { padding: 3px 8px; color: var(--ink-3); }
+.lang button[aria-pressed="true"] { color: var(--bg); background: var(--ink); }
+
+/* 시세 테이프: 언급 수가 실시간으로 바뀌며 흐른다 */
+.tape { overflow: hidden; border-bottom: 1px solid var(--line); height: 28px; background: var(--bg); position: relative; }
+.tape-track { display: flex; width: max-content; height: 100%; align-items: center; animation: roll 70s linear infinite; }
+.tape-item { display: flex; gap: 6px; align-items: baseline; padding: 0 16px; border-right: 1px solid var(--line); font-family: var(--mono); font-size: 12px; }
+.tape-item b { font-weight: 600; }
+.tape-item .m { color: var(--ink); }
+.tape-item .x { color: var(--ink-3); }
+.tape-item.hot .x { color: var(--accent); }
+@keyframes roll { to { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) { .tape-track { animation: none; } }
+
+/* 본문 격자 */
+.grid { display: grid; grid-template-columns: minmax(0, 560px) minmax(0, 1fr) minmax(0, 380px); grid-template-rows: auto 1fr; min-height: calc(100vh - 62px); }
+.grid .sig { grid-column: 1; grid-row: 1; }
+.grid .hist { grid-column: 1; grid-row: 2; border-top: 0; }
+.grid .mapp { grid-column: 2; grid-row: 1 / 3; }
+.grid .side { grid-column: 3; grid-row: 1 / 3; }
+.pc { display: none; }
+.pane { border-right: 1px solid var(--line); min-width: 0; display: flex; flex-direction: column; }
+.pane:last-child { border-right: 0; }
+.ph { display: flex; align-items: baseline; gap: 10px; padding: 9px 12px 8px; border-bottom: 1px solid var(--line); background: var(--pane); }
+.ph h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-family: var(--mono); }
+.ph .meta { color: var(--ink-3); font-family: var(--mono); font-size: 11px; }
+.ph .r { margin-left: auto; }
+
+/* 신호 표 */
+table { border-collapse: collapse; width: 100%; }
+th { font: 500 10.5px/1 var(--mono); color: var(--ink-3); text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--line); text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+tbody tr { cursor: pointer; }
+tbody tr:hover td { background: var(--pane-2); }
+tbody tr.sel td { background: var(--accent-bg); }
+tbody tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--sel); }
+.tk { font-weight: 600; font-size: 13px; }
+.nm { display: block; color: var(--ink-3); font: 11px/1.2 var(--sans); max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+.lv { font-size: 10.5px; padding: 1px 5px; border: 1px solid var(--line-2); color: var(--ink-2); }
+.lv.surge { border-color: var(--accent); color: var(--accent); }
+.lv.watch { border-style: dashed; }
+.xr { font-weight: 600; font-size: 14px; color: var(--accent); }
+.xbar { display: block; height: 3px; background: var(--line); margin-top: 4px; }
+.xbar i { display: block; height: 100%; background: var(--accent); }
+.up { color: var(--up); } .down { color: var(--down); } .flat { color: var(--ink-3); }
+.spark { width: 64px; height: 18px; display: block; margin-left: auto; }
+.spark path { fill: none; stroke: var(--mention); stroke-width: 1.2; }
+.spark .b { stroke: var(--ink-3); stroke-dasharray: 2 2; stroke-width: 1; }
+.sub { padding: 8px 12px; color: var(--ink-3); font-size: 11px; border-bottom: 1px solid var(--line); font-family: var(--mono); }
+.mini td { font-size: 11.5px; padding: 5px 8px; color: var(--ink-2); }
+.mini .tk { font-size: 12px; color: var(--ink); }
+
+/* 지도 */
+.mapbox { position: relative; flex: 1; min-height: 420px; padding: 6px 8px 0; }
+.map-svg { width: 100%; height: 100%; display: block; }
+.map-svg .zone { fill: var(--zone); }
+.map-svg .grid { stroke: var(--grid); stroke-width: 1; }
+.map-svg .tick, .map-svg .axis { fill: var(--ink-3); font: 10px var(--mono); }
+.map-svg .c1 { stroke: var(--line-2); fill: none; stroke-dasharray: 2 3; }
+.map-svg .c3 { stroke: var(--accent); fill: none; stroke-width: 1.2; }
+.map-svg .c10 { stroke: var(--line-2); fill: none; stroke-dasharray: 6 4; }
+.map-svg .clabel { fill: var(--accent); font: 10px var(--mono); }
+.map-svg .dot circle { fill: var(--ink-3); opacity: .55; }
+.map-svg .dot.watch circle { fill: none; stroke: var(--accent); stroke-width: 1.4; opacity: 1; }
+.map-svg .dot.surge circle, .map-svg .dot.strong circle { fill: var(--accent); opacity: 1; }
+.map-svg .dot.sel circle { stroke: var(--ink); stroke-width: 2; }
+.map-svg .lbl { fill: var(--ink); font: 600 11px var(--mono); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.clock { position: absolute; right: 26px; bottom: 54px; text-align: right; pointer-events: none; font-family: var(--mono); }
+.clock .t { font-size: 22px; font-weight: 500; }
+.clock .d { font-size: 11px; color: var(--ink-3); }
+.legend { display: flex; gap: 14px; padding: 8px 12px; border-top: 1px solid var(--line); font: 11px var(--mono); color: var(--ink-3); flex-wrap: wrap; }
+.legend i { display: inline-block; width: 8px; height: 8px; margin-right: 5px; vertical-align: 0; }
+.legend .a { background: var(--accent); } .legend .w { border: 1.4px solid var(--accent); } .legend .n { background: var(--ink-3); opacity: .55; }
+
+/* 오른쪽: 고른 종목 */
+.quote { padding: 12px; border-bottom: 1px solid var(--line); }
+.quote .row1 { display: flex; align-items: baseline; gap: 10px; }
+.quote .tk { font-size: 22px; font-family: var(--mono); }
+.quote .px { margin-left: auto; font: 500 18px var(--mono); }
+.quote .nm2 { color: var(--ink-3); font-size: 12px; }
+.kv { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+.kv > div { padding: 8px 10px; border-right: 1px solid var(--line); }
+.kv > div:last-child { border-right: 0; }
+.kv dt { font: 10px var(--mono); color: var(--ink-3); text-transform: uppercase; margin: 0 0 3px; }
+.kv dd { margin: 0; font: 500 15px var(--mono); }
+.chartbox { height: 250px; border-bottom: 1px solid var(--line); position: relative; }
+.chartkey { display: flex; gap: 12px; padding: 6px 12px; font: 10.5px var(--mono); color: var(--ink-3); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.chartkey i { display: inline-block; width: 12px; height: 0; border-top: 2px solid var(--mention); vertical-align: 3px; margin-right: 4px; }
+.chartkey i.b { border-top: 1px dashed var(--ink-3); } .chartkey i.k { border-top: 1px dotted var(--mention-k); }
+.posts { list-style: none; margin: 0; padding: 0; }
+.posts li { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.posts a { display: block; font-size: 12.5px; line-height: 1.35; }
+.posts a:hover { color: var(--accent); }
+.posts .pm { font: 10.5px var(--mono); color: var(--ink-3); margin-top: 2px; }
+.open { display: block; width: 100%; padding: 10px 12px; text-align: left; font: 500 12px var(--mono); color: var(--accent); border-bottom: 1px solid var(--line); }
+.open:hover { background: var(--pane-2); }
+.foot { padding: 10px 12px; color: var(--ink-3); font-size: 11px; border-top: 1px solid var(--line); margin-top: auto; }
+
+/* 상세 보기 */
+.dgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 380px); min-height: calc(100vh - 62px); }
+.dhead { display: flex; align-items: baseline; gap: 18px; padding: 12px 14px; border-bottom: 1px solid var(--line); background: var(--pane); flex-wrap: wrap; }
+.dhead .tk { font: 600 28px var(--mono); }
+.dhead .px { font: 500 24px var(--mono); }
+.dhead .chg { font: 500 15px var(--mono); }
+.dhead .xr { font-size: 22px; }
+.back { font: 12px var(--mono); color: var(--ink-3); padding: 8px 14px; display: inline-block; }
+.tabs { display: flex; border-bottom: 1px solid var(--line); }
+.tabs button { padding: 7px 14px; font: 12px var(--mono); color: var(--ink-3); border-right: 1px solid var(--line); }
+.tabs button[aria-pressed="true"] { color: var(--ink); background: var(--accent-bg); box-shadow: inset 0 -2px 0 var(--accent); }
+.bigchart { height: 520px; border-bottom: 1px solid var(--line); }
+.an { list-style: none; margin: 0; padding: 0; }
+.an li { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.an b { font: 500 10.5px var(--mono); color: var(--ink-3); text-transform: uppercase; }
+.depth { padding: 10px 12px; border-bottom: 1px solid var(--line); font: 11px var(--mono); color: var(--ink-3); }
+.depth .bar2 { display: flex; height: 6px; margin: 6px 0; }
+.depth .bar2 i { background: var(--up); } .depth .bar2 u { background: var(--down); flex: 1; }
+
+/* 휴대폰 */
+@media (max-width: 760px) {
+  .bar { height: auto; flex-wrap: wrap; }
+  .bar > * { height: 30px; }
+  .bar .ver, .bar .scan { display: none; }
+  .grid, .dgrid { display: flex; flex-direction: column; }
+  .grid .sig { order: 1; } .grid .mapp { order: 2; } .grid .side { order: 3; } .grid .hist { order: 4; }
+  .hide-m2 { display: none; }
+  .pc { display: block; font-size: 11px; }
+  .lang { margin-left: auto; }
+  .pane { border-right: 0; border-bottom: 1px solid var(--line); }
+  .mapbox { height: 330px; min-height: 0; }
+  .nm { max-width: 92px; }
+  .hide-m { display: none; }
+  td, th { padding: 7px 6px; }
+  .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kv > div:nth-child(2) { border-right: 0; }
+  .kv > div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+  .bigchart { height: 340px; }
+  .dhead .tk { font-size: 24px; } .dhead .px { font-size: 20px; }
+  .clock .t { font-size: 16px; }
+}
+</style>
+</head>
+<body>
+<div class="bar">
+  <span class="brand">raddit<b>/tape</b></span>
+  <span class="sess"><i></i><span id="sess"></span></span>
+  <span class="num scan" id="scan"></span>
+  <span class="grow"></span>
+  <span class="num ver" id="upd"></span>
+  <span class="lang" id="lang"></span>
+</div>
+<div class="tape" aria-hidden="true"><div class="tape-track" id="tape"></div></div>
+<main id="app"></main>
+
+<script src="../shared/data.js"></script>
+<script src="../shared/engine.js"></script>
+<script src="../shared/lwc.js"></script>
+<script>
+const { D, S, fmt, lang, player } = R;
+const qs = new URLSearchParams(location.search);
+const view = qs.get("view") || "main";
+let sel = qs.get("tk") || "BYND";
+document.getElementById("sess").textContent = S.overnight;
+document.getElementById("scan").textContent = `194 ${S.scanned}`;
+document.getElementById("upd").textContent = `${S.updated} ${D.snap.generated_at} KST`;
+document.getElementById("lang").innerHTML = ["ko", "en"].map(l => `<button aria-pressed="${l === lang}" onclick="const u=new URL(location.href);u.searchParams.set('lang','${l}');location.href=u">${l.toUpperCase()}</button>`).join("");
+
+// 테이프: 언급 상위 + 신호 종목, 값은 재생기에서 매 프레임 갱신
+const tapeTk = [...new Set([...D.items.map(i => i.ticker), ...Object.entries(D.live).sort((a, b) => b[1][0] - a[1][0]).map(e => e[0]).filter(t => D.map.m[t])])].slice(0, 22);
+const tape = document.getElementById("tape");
+tape.innerHTML = [...tapeTk, ...tapeTk].map(t => `<span class="tape-item" data-tk="${t}"><b>${t}</b><span class="m num">—</span><span class="x num">—</span></span>`).join("");
+const tapeEls = [...tape.querySelectorAll(".tape-item")];
+player.on(s => tapeEls.forEach(e => { const v = s.get(e.dataset.tk); e.querySelector(".m").textContent = Math.round(v.m); e.querySelector(".x").textContent = fmt.x(v.ratio); e.classList.toggle("hot", v.ratio >= 3); }));
+
+const app = document.getElementById("app");
+const lvl = (i) => `<span class="lv ${i.level}">${R.levelName(i.level)}</span>`;
+const sparkPath = (tk) => {
+  const n = D.map.frames.length, m = D.map.m[tk].slice(n - 24), b = D.map.b[tk].slice(n - 24);
+  const mx = Math.max(...m, ...b, 1);
+  const p = (arr) => arr.map((v, i) => (i ? "L" : "M") + (i * 64 / 23).toFixed(1) + "," + (17 - v / mx * 16).toFixed(1)).join("");
+  return `<svg class="spark" viewBox="0 0 64 18"><path class="b" d="${p(b)}"/><path d="${p(m)}"/></svg>`;
+};
+const maxX = Math.max(...D.items.map(i => i.ratio));
+
+function mainView() {
+  app.innerHTML = `
+  <div class="grid">
+    <section class="pane sig">
+      <div class="ph"><h2>${S.signals}</h2><span class="meta">${D.items.length} · ≥×3 · ${lang === "ko" ? "평소 대비" : "vs usual"}</span><span class="meta r">${D.snap.generated_at} KST</span></div>
+      <table>
+        <thead><tr><th>${lang === "ko" ? "종목" : "Ticker"}</th><th class="hide-m2">${lang === "ko" ? "등급" : "Level"}</th><th>${S.ratio}</th><th>${lang === "ko" ? "지금/평소" : "Now/usual"}</th><th class="hide-m">24h</th><th>${lang === "ko" ? "가격" : "Price"}</th><th class="hide-m2">${S.today}</th></tr></thead>
+        <tbody>${D.items.map(i => `
+          <tr data-tk="${i.ticker}" class="${i.ticker === sel ? "sel" : ""}">
+            <td><span class="tk">${i.ticker}</span><span class="nm">${i.name}</span></td>
+            <td class="hide-m2">${lvl(i)}</td>
+            <td><span class="xr">${fmt.x(i.ratio)}</span><span class="xbar"><i style="width:${(i.ratio / maxX * 100).toFixed(0)}%"></i></span></td>
+            <td><span class="live-m" data-tk="${i.ticker}">${i.mentions}</span><span class="flat"> / ${fmt.n(i.baseline, 1)}</span></td>
+            <td class="hide-m">${sparkPath(i.ticker)}</td>
+            <td>${fmt.usd(i.price)}<span class="pc ${fmt.dir(i.p1)}">${fmt.pct(i.p1)}</span></td>
+            <td class="hide-m2 ${fmt.dir(i.p1)}">${fmt.pct(i.p1)}</td>
+          </tr>`).join("")}</tbody>
+      </table>
+      <div class="sub">${lang === "ko" ? "가격 동반 = 가격도 함께 움직임 · 언급 먼저 = 아직 가격은 잠잠" : "With price = price moved too · Talk first = price still quiet"}</div>
+    </section>
+    <section class="pane hist">
+      <div class="ph"><h2>${S.recent7}</h2><span class="meta">${D.history7d.length}</span></div>
+      <table class="mini"><tbody>${D.history7d.slice(0, 7).map(h => `
+        <tr><td><span class="tk">${h.ticker}</span></td><td>${R.levelName(h.level)}</td><td>${fmt.x(h.ratio)}</td><td>${fmt.kst(h.detected_at, true)}</td><td class="${fmt.dir(h.change_pct)}">${h.change_pct == null ? "—" : fmt.pct(h.change_pct)}</td></tr>`).join("")}</tbody></table>
+      <div class="ph"><h2>${S.unrelated}</h2><span class="meta">${lang === "ko" ? "언급 거의 없이 가격만" : "price only, little talk"}</span></div>
+      <table class="mini"><tbody>${D.unrelated.slice(0, 5).map(u => `
+        <tr><td><span class="tk">${u.ticker}</span></td><td>${fmt.usd(u.price)}</td><td class="${fmt.dir(u.p1)}">${fmt.pct(u.p1)}</td><td>${u.mentions}${lang === "ko" ? "회" : ""}</td></tr>`).join("")}</tbody></table>
+    </section>
+    <section class="pane mapp">
+      <div class="ph"><h2>${S.map}</h2><span class="meta">${lang === "ko" ? "가로 평소 · 세로 지금 · 둘 다 로그 · 금색 선 위가 ×3" : "x usual · y now · log · above gold line = ×3"}</span></div>
+      <div class="mapbox" id="map"><div class="clock"><div class="t num" id="clk"></div><div class="d" id="clkd"></div></div></div>
+      <div class="legend"><span><i class="a"></i>${S.surge}</span><span><i class="w"></i>${S.watch}</span><span><i class="n"></i>${lang === "ko" ? "그 밖" : "other"}</span><span>${lang === "ko" ? "1시간 = 1.4초, 점은 등속 이동" : "1 hour = 1.4 s, dots glide at constant speed"}</span></div>
+    </section>
+    <section class="pane side" id="side"></section>
+  </div>`;
+  R.drawMap({ el: document.getElementById("map"), label: [...D.items.map(i => i.ticker), "NVDA", "SPY", "ORCL", "TSLA"], sel });
+  const clk = document.getElementById("clk"), clkd = document.getElementById("clkd");
+  const liveEls = [...document.querySelectorAll(".live-m")];
+  player.on(s => {
+    clk.textContent = fmt.kst(s.ts) + " KST";
+    clkd.textContent = s.head >= D.map.frames.length - 1 ? (lang === "ko" ? "최신" : "latest") : `−${Math.ceil(D.map.frames.length - 1 - s.head)}${S.hrs_ago}`;
+    liveEls.forEach(e => e.textContent = Math.round(s.get(e.dataset.tk).m));
+  });
+  app.querySelectorAll("tbody tr[data-tk]").forEach(tr => tr.onclick = () => { sel = tr.dataset.tk; app.querySelectorAll("tr.sel").forEach(x => x.classList.remove("sel")); tr.classList.add("sel"); side(); });
+  side();
+}
+
+function side() {
+  const i = D.items.find(x => x.ticker === sel) || D.items[0];
+  const dd = D.detail[i.ticker] || D.detail.BYND;
+  const has = !!D.detail[i.ticker];
+  const el = document.getElementById("side");
+  el.innerHTML = `
+    <div class="ph"><h2>${S.detail}</h2><span class="meta r">${S.price} · 5m</span></div>
+    <div class="quote"><div class="row1"><span class="tk">${i.ticker}</span>${lvl(i)}<span class="px">${fmt.usd(i.price)}</span><span class="${fmt.dir(i.p1)} num">${fmt.pct(i.p1)}</span></div><div class="nm2">${i.name}</div></div>
+    <dl class="kv" style="margin:0"><div><dt>${S.ratio}</dt><dd class="xr">${fmt.x(i.ratio)}</dd></div><div><dt>${lang === "ko" ? "지금" : "now"}</dt><dd>${i.mentions}</dd></div><div><dt>${S.usual}</dt><dd>${fmt.n(i.baseline, 1)}</dd></div><div><dt>${lang === "ko" ? "순위" : "rank"}</dt><dd>${i.rank}<span class="flat" style="font-size:11px"> ←${i.rank_24h_ago}</span></dd></div></dl>
+    <div class="chartbox" id="mini"></div>
+    <div class="chartkey"><span><i></i>${S.mention_line}</span><span><i class="b"></i>${S.base_line}</span><span><i class="k"></i>${S.k3}</span></div>
+    <button class="open" onclick="go('${has ? i.ticker : "BYND"}')">${S.open_detail} →</button>
+    <div class="ph"><h2>${S.posts}</h2></div>
+    <ul class="posts">${has && dd.posts ? dd.posts.slice(0, 4).map(p => `<li><a href="${p.url}" target="_blank" rel="noopener">${p.title}</a><div class="pm">r/${p.subreddit} · ${fmt.ago(p.ts)}</div></li>`).join("") : `<li class="pm">—</li>`}</ul>
+    <div class="foot">${S.disclaimer}</div>`;
+  if (has) R.drawChart({ el: document.getElementById("mini"), ticker: i.ticker, interval: "5m", leftScale: false, volume: false, fontSize: 10 });
+}
+
+function detailView(tk, iv = "5m") {
+  const i = D.items.find(x => x.ticker === tk); const dd = D.detail[tk];
+  const ml = D.live[tk];
+  app.innerHTML = `
+  <a class="back" href="?lang=${lang}&theme=${R.theme}${R.still ? "&still=1" : ""}">${S.back}</a>
+  <div class="dhead"><span class="tk">${tk}</span><span style="color:var(--ink-3)">${dd.name}</span><span class="px">${fmt.usd(i.price)}</span><span class="chg ${fmt.dir(i.p1)}">${fmt.pct(i.p1)} ${S.today}</span><span class="lv ${i.level}">${R.levelName(i.level)} · ${R.S[i.stage]}</span><span class="xr num" style="margin-left:auto">${fmt.x(i.ratio)}</span></div>
+  <div class="dgrid">
+    <section class="pane">
+      <div class="tabs"><button aria-pressed="${iv === "5m"}" data-iv="5m">${S.m5}</button><button aria-pressed="${iv === "1d"}" data-iv="1d">${S.day}</button><span style="flex:1"></span></div>
+      <div class="chartkey"><span><i></i>${S.mention_line} (${lang === "ko" ? "왼쪽 눈금" : "left scale"})</span><span><i class="b"></i>${S.base_line}</span><span><i class="k"></i>${S.k3}</span><span>${lang === "ko" ? "캔들 = 가격(오른쪽 눈금) · 한국시간" : "candles = price (right scale) · KST"}</span></div>
+      <div class="bigchart" id="big"></div>
+      <div class="ph"><h2>${S.analysis}</h2><span class="meta">${lang === "ko" ? "1년 일봉 자동 계산" : "auto, 1y daily"}</span></div>
+      <ul class="an">${(dd.day_analysis || dd.analysis).signals.map(s => `<li><b>${s.label}</b><span>${s.text}</span></li>`).join("")}</ul>
+      <div class="foot">${S.disclaimer}</div>
+    </section>
+    <section class="pane">
+      <div class="ph"><h2>${S.reddit_now}</h2><span class="meta r">${D.snap.generated_at} KST</span></div>
+      <dl class="kv" style="margin:0"><div><dt>${S.mentions24}</dt><dd>${ml[0]}</dd></div><div><dt>${S.usual}</dt><dd>${ml[1]}</dd></div><div><dt>${S.rank}</dt><dd>#${ml[2]}</dd></div><div><dt>${S.vs24}</dt><dd>#${i.rank_24h_ago}</dd></div></dl>
+      <div class="depth">${S.buy} ${fmt.n(dd.buy_ratio_pct)}% · ${S.sell} ${fmt.n(100 - dd.buy_ratio_pct)}%<div class="bar2"><i style="width:${dd.buy_ratio_pct}%"></i><u></u></div>${lang === "ko" ? "호가 잔량, 참고용" : "order book, reference only"}</div>
+      <div class="ph"><h2>${S.posts}</h2><span class="meta">${dd.posts.length}</span></div>
+      <ul class="posts">${dd.posts.map(p => `<li><a href="${p.url}" target="_blank" rel="noopener">${p.title}</a><div class="pm">r/${p.subreddit} · ${fmt.ago(p.ts)}</div></li>`).join("")}</ul>
+    </section>
+  </div>`;
+  R.drawChart({ el: document.getElementById("big"), ticker: tk, interval: iv });
+  app.querySelectorAll(".tabs button").forEach(b => b.onclick = () => detailView(tk, b.dataset.iv));
+}
+function go(tk) { const u = new URL(location.href); u.searchParams.set("view", "detail"); u.searchParams.set("tk", tk); location.href = u; }
+if (view === "detail") detailView(qs.get("tk") || "BYND", qs.get("iv") || "5m"); else mainView();
+player.start();
+</script>
+</body>
+</html>
