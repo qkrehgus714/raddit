@@ -27,8 +27,10 @@ import {
   type Box, type ListItem,
 } from "../lib/mentionMap";
 import { fmtPrice, sessionTag, stageDesc, stageName, type PriceSession, type Stage } from "../lib/format";
-import { makeT, translate, type Lang } from "../lib/i18n";
+import { makeT, type Lang } from "../lib/i18n";
 import { stars } from "../lib/hype";
+import { hmsLabel, timeLabel, tzLabel } from "../lib/displayTime";
+import Help from "./Help";
 
 /** 신호 API 행에서 지도가 쓰는 부분 — 이름·단계·가격(참고) */
 export interface MapSigInfo {
@@ -37,7 +39,7 @@ export interface MapSigInfo {
   /** 오른쪽 신호 카드에 한 줄로 보이는 최근 뉴스 제목 (#211) */
   news_title?: string | null;
 }
-/** 지도에서 고른 종목의 그 시각 값. at = "12:00" 같은 KST 시각 */
+/** 지도에서 고른 종목의 그 시각 값. at = "12:00 KST"·"22:00 ET" 처럼 화면 시간대의 시각 */
 export interface MapPick {
   ticker: string; at: string; m: number | null; b: number | null; rank: number | null; ratio: number | null;
   /** 지금 시각을 보고 있었나 — 아니면 현재 단계를 과거 언급과 섞지 않는다 */
@@ -46,15 +48,6 @@ export interface MapPick {
 
 type Level = "strong" | "surge" | "watch";
 
-export function kstLabel(ts: number, lang: Lang = "ko"): { day: string; hm: string } {
-  const d = new Date((ts + 9 * 3600) * 1000);
-  const wd = translate(lang, "map.weekdays");
-  const days = wd.includes(",") ? wd.split(",") : [...wd];
-  return {
-    day: `${d.getUTCMonth() + 1}/${d.getUTCDate()} (${days[d.getUTCDay()]})`,
-    hm: String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0"),
-  };
-}
 const fmtB = (b: number) => (b < 0.05 ? "0" : b < 10 ? b.toFixed(1) : b.toFixed(0));
 const ease = (f: number) => f * f * (3 - 2 * f);
 const TRAIL = 6;          // 꼬리: 최근 6시간
@@ -63,7 +56,6 @@ const COUNT_MS = 600;
 const FLASH_MS = 1200;
 /** 실시간 점 재조회 간격 — 서버 폴러(장중 90초)가 값을 바꾸는 주기보다 짧게 */
 const LIVE_MS = 60_000;
-const hms = (ts: number) => new Date((ts + 9 * 3600) * 1000).toISOString().slice(11, 19);
 
 export default function SignalMap(props: {
   lang: Lang;
@@ -514,7 +506,7 @@ export default function SignalMap(props: {
 
   const pick = (tk: string): MapPick => {
     const h = hist()!, i = pos(), m = h.m[tk]?.[i] ?? null, b = h.b[tk]?.[i] ?? null;
-    return { ticker: tk, at: kstLabel(h.frames[i]).hm + " KST", now: atNow(), m, b, rank: h.r[tk]?.[i] ?? null, ratio: m != null && b != null ? ratioOf(m, b, h.K) : null };
+    return { ticker: tk, at: `${timeLabel(h.frames[i], lang).hm} ${tzLabel(lang)}`, now: atNow(), m, b, rank: h.r[tk]?.[i] ?? null, ratio: m != null && b != null ? ratioOf(m, b, h.K) : null };
   };
   const choose = (tk: string) => { setSel(tk); setSheet(true); props.sfx?.play("click"); };
 
@@ -537,7 +529,7 @@ export default function SignalMap(props: {
   });
   const sparkFor = (tk: string) => (spark()?.tk === tk ? spark()!.c : null);
 
-  const at = () => (n() ? kstLabel(hist()!.frames[pos()], lang) : null);
+  const at = () => (n() ? timeLabel(hist()!.frames[pos()], lang) : null);
   /** 지금 보는 프레임이 실시간(이력 뒤에 붙은 것)인가 */
   const isLiveFrame = () => !!base() && pos() >= base()!.frames.length;
   const tempBase = () => n() > 0 && hist()!.baseline[pos()]?.[0] === "24h";
@@ -560,7 +552,7 @@ export default function SignalMap(props: {
             <span class="smap-at">
               <Show when={liveInfo()?.checked} fallback={t("map.hourly")}>
                 {t("map.live", {
-                  checked: hms(liveInfo()!.checked), changed: hms(liveInfo()!.changed).slice(0, 5),
+                  checked: hmsLabel(liveInfo()!.checked, lang), changed: hmsLabel(liveInfo()!.changed, lang).slice(0, 5),
                   every: liveInfo()!.poll >= 120 ? t("map.everyMin", { n: Math.round(liveInfo()!.poll / 60) }) : t("map.everySec", { n: liveInfo()!.poll }),
                 })}
               </Show>
@@ -574,7 +566,7 @@ export default function SignalMap(props: {
                   <svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1" width="3.5" height="12" fill="currentColor" /><rect x="8.5" y="1" width="3.5" height="12" fill="currentColor" /></svg>
                 </Show>
               </button>
-              <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} KST{isLiveFrame() ? t("map.liveTag") : ""}</small></div>
+              <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} {tzLabel(lang)}{isLiveFrame() ? t("map.liveTag") : ""}</small></div>
               <select class="spd" aria-label={t("map.speed")} disabled={ps().reduced} value={String(ps().speed)}
                 onChange={(e) => setPs({ ...ps(), speed: Number(e.currentTarget.value) as Speed })}>
                 <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
@@ -585,7 +577,7 @@ export default function SignalMap(props: {
               <button type="button" class="live-btn" classList={{ on: ps().follow }} onClick={toLatest} disabled={ps().follow}>{t("map.latest")}</button>
             </div>
           </Show>
-          <p class="smap-sub">{t("map.sub")}{tempBase() ? t("map.tempBase") : ""}</p>
+          <p class="smap-sub">{t("map.sub")}{tempBase() ? t("map.tempBase") : ""}{" "}<Help label={t("help.map.label")} title={t("help.map.title")} lines={[t("help.map.x"), t("help.map.line"), t("help.map.move"), t("help.map.src")]} /></p>
           <section class="smap-left" ref={wrap}>
             <Show when={hist() && n() > 0 && scale()} fallback={
               <div class="smap-empty" style={{ height: `${box().H}px` }}>
@@ -682,12 +674,13 @@ export default function SignalMap(props: {
             <div class="mh">
               <h3 class="h3">{atNow() ? t("map.now") : t("map.at", { hm: at()?.hm ?? "" })}</h3>
               <span class="cnt">{hist() ? t("map.count", { n: list().length }) : ""}</span>
+              <Help label={t("help.grade.label")} title={t("help.grade.title")} lines={[t("help.grade.levels"), t("help.grade.price"), t("help.grade.etf")]} />
               <span class="sp" />
               <Show when={atNow() && liveInfo()?.checked}><span class="live live-pulse">Live</span></Show>
             </div>
             <ul class="sig-scroll" tabindex="0" aria-label={t("map.listAria")}>
               <Show when={list().length} fallback={
-                <li class="smap-none">{hist() && n() ? t("map.none") : ""}</li>
+                <li class="smap-none">{hist() && n() ? t("map.none") : err() || hist() ? "" : t("common.loading")}</li>
               }>
                 <For each={listTk()}>{(tk) => {
                   const it = () => listBy().get(tk)!, inf = () => info().get(tk);

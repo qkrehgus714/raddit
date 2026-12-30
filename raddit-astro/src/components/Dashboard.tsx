@@ -13,7 +13,10 @@ import { analysisText, errText, fmtInt, intlLocale, makeT, periodLabel, themeLab
 import LangToggle from "./LangToggle";
 import Feedback from "./Feedback";
 import { track } from "../lib/track";
-import SignalMap, { kstLabel, type MapPick, type MapSigInfo } from "./SignalMap";
+import Help from "./Help";
+import { chartTz, displayTz, fromKst, hmsLabel, timeLabel, tzLabel } from "../lib/displayTime";
+import { tickerFromUrl, urlWithTicker } from "../lib/tickerUrl";
+import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
 import { flipCapture, flipPlay, roll, rollDir } from "../lib/motion";
 import { Sfx } from "../lib/sound";
 import { WORD_TICKERS } from "../lib/wordTickers";
@@ -132,12 +135,37 @@ export default function Dashboard(props: { lang: Lang }) {
   let lastRankMode: "list" | "grid" = "list";
   const goTab = (tab: Tab) => {
     if (tab !== activeTab()) { sfx?.play("click"); track("tab", tab); }
-    if (tab === "detail") { if (dlgOpen()) setDetailOn(true); return; }
+    if (tab === "detail") { if (dlgOpen()) { setDetailOn(true); pushDetailUrl(dlgTicker()); } return; }
+    if (detailOn()) leaveDetailUrl();
     setDetailOn(false);
     if (tab === "signals") switchView("signals");
     else if (viewMode() === "signals") switchView(lastRankMode);
   };
   createEffect(() => { const m = viewMode(); if (m !== "signals") lastRankMode = m; });
+
+  // ── 종목별 주소와 뒤로 가기 (#244) — /?t=TSLA. 휴대폰 뒤로 가기가 사이트를 떠나지 않고 목록으로 온다 ──
+  /** 이 탭에서 목록 위에 쌓은 상세 개수. 링크로 바로 열었으면 0 */
+  const urlDepth = (): number => Number(history.state?.radditDetail) || 0;
+  let listScroll = 0;
+  function pushDetailUrl(ticker: string) {
+    if (tickerFromUrl(location.href) === ticker) return;
+    history.pushState({ radditDetail: urlDepth() + 1 }, "", urlWithTicker(location.href, ticker));
+  }
+  /** 상세를 떠난다 — 우리가 쌓은 만큼 되돌아가고, 링크로 바로 열었으면 주소에서 종목만 지운다 */
+  function leaveDetailUrl() {
+    if (!tickerFromUrl(location.href)) return;
+    const n = urlDepth();
+    if (n > 0) history.go(-n);
+    else history.replaceState(null, "", urlWithTicker(location.href, null));
+    restoreListScroll();
+  }
+  const restoreListScroll = () => { const y = listScroll; requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" })); };
+  function onPopState() {
+    const tk = tickerFromUrl(location.href);
+    if (!tk) { if (detailOn()) { setDetailOn(false); restoreListScroll(); } return; }
+    if (dlgOpen() && dlgTicker() === tk) setDetailOn(true);
+    else openDetail(tk);
+  }
   // 효과음 (#211) — 기본 꺼짐. 클라이언트에서만 만든다.
   let sfx: Sfx | null = null;
   const [soundOn, setSoundOn] = createSignal(false);
@@ -434,11 +462,12 @@ export default function Dashboard(props: { lang: Lang }) {
       }));
       setRows(filtered);
       setScanned(data.scanned);
-      setSnapshot(t("header.asOf", { t: data.generated_at }));
+      setSnapshot(t("header.asOf", { t: fromKst(data.generated_at, lang), tz: tzLabel(lang) }));
       setStatus("");
     } catch (err: any) {
       setStatus(fail(err));
       setStatusError(true);
+      if (!rows().length) setSnapshot(t("common.loadFailed"));
     } finally {
       setLoading(false);
     }
@@ -508,8 +537,7 @@ export default function Dashboard(props: { lang: Lang }) {
   });
 
   // ── 차트 (lightweight-charts) ──
-  const KST_TZ = "Asia/Seoul";
-  let currentTipFmt: Intl.DateTimeFormat = new Intl.DateTimeFormat(loc, { timeZone: KST_TZ });
+  let currentTipFmt: Intl.DateTimeFormat = new Intl.DateTimeFormat(loc, { timeZone: displayTz(lang) });
   let baselineLine: IPriceLine | null = null;
   let mqListener: ((e: MediaQueryListEvent) => void) | null = null;
   let lastChartData: any = null;
@@ -676,7 +704,7 @@ export default function Dashboard(props: { lang: Lang }) {
       else if (tickType === 1) { opts.year = "2-digit"; opts.month = "numeric"; }
       else { opts.month = "numeric"; opts.day = "numeric"; }
     }
-    return new Intl.DateTimeFormat(loc, { timeZone: KST_TZ, ...opts }).format(d);
+    return new Intl.DateTimeFormat(loc, { timeZone: chartTz(lang, range), ...opts }).format(d);
   };
 
   function drawChart(data: any) {
@@ -709,7 +737,7 @@ export default function Dashboard(props: { lang: Lang }) {
       month: { year: "numeric", month: "numeric" },
       year: { year: "numeric", month: "numeric" },
     };
-    currentTipFmt = new Intl.DateTimeFormat(loc, { timeZone: KST_TZ, ...(TIP_OPT[data.range] || TIP_OPT.day) });
+    currentTipFmt = new Intl.DateTimeFormat(loc, { timeZone: chartTz(lang, data.range), ...(TIP_OPT[data.range] || TIP_OPT.day) });
 
     const minPrice = Math.min(...pts.map((p: any) => p.l != null ? p.l : p.c));
     candleSeries.applyOptions({ priceFormat: { type: "custom", formatter: fmtPrice, minMove: minPrice < 1 ? 0.001 : 0.01 } });
@@ -775,7 +803,7 @@ export default function Dashboard(props: { lang: Lang }) {
     setChartMeta(
       t("chart.meta", { candle, span, hi: fmtPrice(rangeHi), lo: fmtPrice(rangeLo) }) +
       (isMin && data.prev_close ? t("chart.metaPrev", { p: fmtPrice(data.prev_close) }) : t("chart.metaStart")) +
-      t("chart.metaKst")
+      t("chart.metaKst", { tz: tzLabel(lang) })
     );
   }
 
@@ -814,7 +842,7 @@ export default function Dashboard(props: { lang: Lang }) {
     // 보관소 추정 (#199): 이력 시작 전 봉 — 실측과 합쳐 10봉 기준을 본다
     const estPts = alignEstimate(md.est, barTimes, data.range);
     const estVals = estPts.filter((p): p is OverlayPoint => "m" in p);
-    const fmtMd = (sec: number) => new Intl.DateTimeFormat(loc, { timeZone: KST_TZ, month: "numeric", day: "numeric" }).format(new Date(sec * 1000));
+    const fmtMd = (sec: number) => new Intl.DateTimeFormat(loc, { timeZone: displayTz(lang), month: "numeric", day: "numeric" }).format(new Date(sec * 1000));
     const since = md.since != null ? fmtMd(md.since) : "";
     if (!overlayReadable(data.range, vals.length + estVals.length)) {
       // 일·주·월·년에서 몇 봉뿐이면 선이 잡음처럼 읽힌다 — 그리지 않고 5분봉을 권한다. 이력이 쌓이면 저절로 그려진다.
@@ -892,7 +920,7 @@ export default function Dashboard(props: { lang: Lang }) {
   const redditNowText = (s: MentionSeriesData & { rank?: number | null }) => {
     const r = latestReddit(s);
     if (!r) return t("dlg.notInTop");
-    return t("dlg.redditFromMap", { at: kstLabel(r.ts, lang).hm + " KST", m: r.m, b: r.b.toFixed(1), ratio: r.ratio.toFixed(1) })
+    return t("dlg.redditFromMap", { at: `${timeLabel(r.ts, lang).hm} ${tzLabel(lang)}`, m: r.m, b: r.b.toFixed(1), ratio: r.ratio.toFixed(1) })
       + (r.rank != null ? t("map.redditRank", { n: r.rank }) : "");
   };
   /** 신호에서 연 상세가 보일 레딧·가격 문맥 — 목록 탭($5 필터)에 없는 종목도 있다. */
@@ -943,6 +971,8 @@ export default function Dashboard(props: { lang: Lang }) {
     }
     setDlgSummary(""); setDlgIndicators([]); setDlgSignals([]);
     setBidAskPct(null);
+    if (!detailOn()) listScroll = window.scrollY;
+    pushDetailUrl(ticker);
     setDlgOpen(true);
     setDetailOn(true);
     sfx?.play("click");
@@ -966,6 +996,7 @@ export default function Dashboard(props: { lang: Lang }) {
     clearTimeout(dlgTimer!); dlgTimer = null;
     lastChartData = null;
     hideTip();
+    if (detailOn()) leaveDetailUrl();
     setDlgOpen(false);
     setDetailOn(false);
   }
@@ -1005,7 +1036,7 @@ export default function Dashboard(props: { lang: Lang }) {
       if (mentionData?.ticker === ticker && Date.now() - mentionData.at > MENTION_REFRESH_MS) loadMentions(ticker);
       renderAnalysis(data.analysis || {});
       setBidAskPct(data.buy_ratio_pct ?? null);
-      setDlgStatus(t("dlg.updated", { t: data.generated_at, where: `${data.exchange || ""} ${data.currency || ""}`.trim() }) + (range === "min" ? t("dlg.autoRefresh") : ""));
+      setDlgStatus(t("dlg.updated", { t: fromKst(data.generated_at, lang), tz: tzLabel(lang), where: `${data.exchange || ""} ${data.currency || ""}`.trim() }) + (range === "min" ? t("dlg.autoRefresh") : ""));
       if (range === "min") dlgTimer = setTimeout(loadDetail, 60000);
     } catch (err: any) {
       if (seq !== dlgSeq) return;
@@ -1237,6 +1268,7 @@ export default function Dashboard(props: { lang: Lang }) {
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
+      if (document.querySelector(".help-pop:popover-open")) return; // 도움말만 닫는다(브라우저 기본 동작)
       if (fltOpen()) setFltOpen(false);
       else if (detailOn()) closeDetail();
       else if (clOpen()) closeChangelog();
@@ -1249,6 +1281,11 @@ export default function Dashboard(props: { lang: Lang }) {
 
 
   // ── 생명주기 ──
+  // 상세를 보는 동안 창 제목에 종목 — 링크를 북마크하거나 탭을 여러 개 열 때 구분된다
+  let titleBase = "";
+  const [titleReady, setTitleReady] = createSignal(false);
+  createEffect(() => { if (titleReady()) document.title = detailOn() && dlgTicker() ? `${dlgTicker()} · raddit` : titleBase; });
+
   onMount(() => {
     try {
       const saved = localStorage.getItem("raddit-view");
@@ -1263,8 +1300,7 @@ export default function Dashboard(props: { lang: Lang }) {
     const wake = () => sfx?.wake();
     addEventListener("pointerdown", wake, { passive: true });
     addEventListener("keydown", wake);
-    const clockFmt = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-    const tickClock = () => setClock(clockFmt.format(new Date()));
+    const tickClock = () => setClock(hmsLabel(Date.now() / 1000, lang));
     tickClock();
     const clockId = setInterval(tickClock, 1000);
     onCleanup(() => { clearInterval(clockId); removeEventListener("pointerdown", wake); removeEventListener("keydown", wake); });
@@ -1272,6 +1308,12 @@ export default function Dashboard(props: { lang: Lang }) {
     fetch("/api/stars").then(r => r.json()).then(d => { if (d.stars != null) setStarCount(d.stars); }).catch(() => {});
     document.addEventListener("keydown", onKeydown);
     document.addEventListener("click", onDocClick);
+    addEventListener("popstate", onPopState);
+    const linked = tickerFromUrl(location.href);
+    if (linked) openDetail(linked);
+    const pageTitle = document.title;
+    onCleanup(() => { removeEventListener("popstate", onPopState); });
+    titleBase = pageTitle; setTitleReady(true);
     if (typeof window !== "undefined" && window.matchMedia) {
       const mq = window.matchMedia("(prefers-color-scheme: dark)");
       mqListener = () => { applyTheme(); if (lastChartData) drawChart(lastChartData); };
@@ -1354,6 +1396,11 @@ export default function Dashboard(props: { lang: Lang }) {
 
   const fmtSigned = (v: number) => (v > 0 ? "+" : "") + v.toFixed(1) + "%";
 
+  const signalsHelp = () => (
+    <Help label={t("help.signals.label")} title={t("help.signals.title")}
+      lines={[t("help.signals.now"), t("help.signals.usual"), t("help.signals.ratio"), t("help.signals.not")]} />
+  );
+
   // ── 렌더 ──
   return (
     <>
@@ -1392,7 +1439,7 @@ export default function Dashboard(props: { lang: Lang }) {
           <div class="ctl">
             <span class="ovb" classList={{ loading: loading() }} title={sigSession() && sigSession() !== "regular" && sigSession() !== "closed" ? sessionLabel(sigSession()!) : undefined}>
               <Show when={sigSession() && sigSession() !== "regular" && sigSession() !== "closed"}>{moon()}<span>{sessionTag(lang, sigSession() as PriceSession)}</span><span aria-hidden="true">·</span></Show>
-              <span class="live-l">{clock()} KST</span>
+              <span class="live-l">{clock()} {tzLabel(lang)}</span>
             </span>
             <span class="ver-badge" role="button" tabindex="0"
               onClick={openChangelog}
@@ -1437,8 +1484,8 @@ export default function Dashboard(props: { lang: Lang }) {
           </div>
           <div class="stat">
             <div class="k">{t("hero.signals")}</div>
-            <b><Roll v={sigRows().length || !sigLoading() ? String(hero().sig) : "–"} /></b>
-            <div class="s">{t("hero.signalsNote")}</div>
+            <b><Roll v={sigRows().length || (!sigLoading() && !sigErr()) ? String(hero().sig) : "–"} /></b>
+            <div class="s">{t("hero.signalsNote")}{signalsHelp()}</div>
           </div>
           <div class="stat">
             <div class="k">{t("hero.climb")}</div>
@@ -1466,7 +1513,7 @@ export default function Dashboard(props: { lang: Lang }) {
           <div class="head">
             <div>
               <h2>{t("tab.rank")}</h2>
-              <p class="sub">{boardTitle()} · {snapshot()}<br />{t("rank.sub")}</p>
+              <p class="sub">{marketVal() === "crypto" ? t("rank.subCrypto") : t("rank.sub")}<br />{boardTitle()} · {snapshot()}</p>
             </div>
             <span class="hint">{viewMode() === "grid" ? t("hint.grid") : t("hint.cards")}</span>
           </div>
@@ -1527,7 +1574,7 @@ export default function Dashboard(props: { lang: Lang }) {
             <label class="sortc"><span class="lab">{t("sort.label")}</span>
               <span class="sortrow">
                 <select value={sortKey()} onChange={(e) => { sfx?.play("click"); setSortKey(e.currentTarget.value); setSortDir(e.currentTarget.value === "ticker" || e.currentTarget.value === "rank" ? 1 : -1); }}>
-                  <For each={SORT_KEYS}>{(k) => <option value={k}>{t(`col.${k}`)}</option>}</For>
+                  <For each={SORT_KEYS}>{(k) => <option value={k} selected={k === sortKey()}>{t(`col.${k}`)}</option>}</For>
                 </select>
                 <button type="button" class="dir" aria-label={sortDir() === -1 ? t("sort.desc") : t("sort.asc")} title={sortDir() === -1 ? t("sort.desc") : t("sort.asc")}
                   onClick={() => { sfx?.play("click"); setSortDir(-sortDir()); }}>{sortDir() === -1 ? "↓" : "↑"}</button>
@@ -1583,7 +1630,7 @@ export default function Dashboard(props: { lang: Lang }) {
             </div>
             <div class="rows" role="list" ref={listRef} classList={{ first: firstRows() }}>
               <Show when={sortedRows().length} fallback={
-                <div class="empty">{loading() ? t("common.loading") : t("list.empty")}</div>
+                <div class="empty">{loading() ? t("common.loading") : statusError() ? t("list.failed") : t("list.empty")}</div>
               }>
                 <For each={sortedRows()}>{(d: Row) => {
                   const mv = rankMove(d);
@@ -1625,8 +1672,8 @@ export default function Dashboard(props: { lang: Lang }) {
                       </div>
                       <div class="more">
                         <div>{t("col.upvotes")}<b>{fmtInt(lang, d.upvotes ?? 0)}</b></div>
-                        <div classList={{ thin }} title={d.bidAskPct == null ? "" : thin ? t("list.bidaskThin") : t("list.bidaskTitle", { buy: d.bidAskPct.toFixed(0), sell: (100 - d.bidAskPct).toFixed(0) })}>
-                          {d.bidAskPct != null ? t("card.buy", { v: d.bidAskPct.toFixed(0) }) : t("col.bidask")}
+                        <div classList={{ thin }} title={d.bidAskPct == null ? "" : thin ? t("list.bidaskThin") : t("list.bidaskTitle", { buy: Math.round(d.bidAskPct), sell: 100 - Math.round(d.bidAskPct) })}>
+                          {d.bidAskPct != null ? t("card.buy", { v: Math.round(d.bidAskPct) }) : t("col.bidask")}
                           <Show when={d.bidAskPct != null} fallback={<b>-</b>}><span class="buy" style={{ "--b": `${d.bidAskPct}%` }} /></Show>
                         </div>
                         <div>{t("col.vol")}<b>{fmtVol(d.vol)}</b></div>
@@ -1691,7 +1738,7 @@ export default function Dashboard(props: { lang: Lang }) {
                 <div class="tbl-x">
                   <table class="sig-table sig-hist">
                     <thead><tr>
-                      <th class="left">{t("sig.hcol.time")}</th><th class="left">{t("sig.col.stock")}</th><th>{t("sig.hcol.level")}</th>
+                      <th class="left">{t("sig.hcol.time", { tz: tzLabel(lang) })}</th><th class="left">{t("sig.col.stock")}</th><th>{t("sig.hcol.level")}</th>
                       <th>{t("sig.hcol.mentions")}</th><th>{t("sig.hcol.p0")}</th><th>{t("sig.hcol.p1")}</th><th>{t("sig.hcol.chg")}</th>
                     </tr></thead>
                     <tbody>
@@ -1699,7 +1746,7 @@ export default function Dashboard(props: { lang: Lang }) {
                         <tr><td class="empty" colspan="7">{sigHistErr() ? t("sig.histFailed") : sigHist() ? t("sig.histEmpty") : t("common.loading")}</td></tr>
                       }>
                         <For each={sigHist()!}>{(h) => {
-                          const at = kstLabel(h.detected_at, lang);
+                          const at = timeLabel(h.detected_at, lang);
                           return (
                             <tr tabindex="0" onClick={() => openDetail(h.ticker)} onKeyDown={(e) => { if (e.key === "Enter") openDetail(h.ticker); }}>
                               <td class="left dim">{at.day} {at.hm}</td>
@@ -1800,7 +1847,7 @@ export default function Dashboard(props: { lang: Lang }) {
                   <Show when={menDrawn()}>
                     <span class="men-key"><i class="sw m"></i>{t("chart.legendM")}</span>
                     <span class="men-key"><i class="sw b"></i>{t("chart.legendB")}</span>
-                    <span class="men-key"><i class="sw k"></i>{t("chart.legendK")}</span>
+                    <span class="men-key"><i class="sw k"></i>{t("chart.legendK")}{signalsHelp()}</span>
                   </Show>
                   <Show when={menEstDrawn()}>
                     <span class="men-key"><i class="sw e"></i>{t("chart.legendE")}</span>
@@ -1819,7 +1866,7 @@ export default function Dashboard(props: { lang: Lang }) {
               <Show when={bidAskPct() != null}>
                 <div class="dlg-bidask">
                   <div class="bidask-bar"><div class="bidask-buy" style={{ width: `${bidAskPct()}%` }}></div></div>
-                  <div class="bidask-label">{t("bidask.label", { buy: bidAskPct()!.toFixed(0), sell: (100 - bidAskPct()!).toFixed(0) })}</div>
+                  <div class="bidask-label">{t("bidask.label", { buy: Math.round(bidAskPct()!), sell: 100 - Math.round(bidAskPct()!) })}</div>
                 </div>
               </Show>
               <div class="dlg-status">{dlgStatus()}</div>
@@ -1955,7 +2002,7 @@ export default function Dashboard(props: { lang: Lang }) {
               <div class="dsec wide">
                 <Show when={fundLoading()}><p class="dlg-status">{t("fund.loading")}</p></Show>
                 <Show when={fundError()}><p class="dlg-status">{fundError()}</p></Show>
-                <Show when={!fundLoading()}>
+                <Show when={!fundLoading() && (fund() || !fundError())}>
                   <Show when={fund()?.cik} fallback={<p class="dlg-status">{t("fund.noSec")}</p>}>
                     <h3>{t("fund.title")} <Show when={fund()?.financials?.as_of}><span class="dlg-note">{t("fund.asOf", { d: fund()!.financials!.as_of })}</span></Show></h3>
                     <Show when={fund()?.financials} fallback={<p class="dlg-status">{t("fund.none")}</p>}>
@@ -1963,7 +2010,7 @@ export default function Dashboard(props: { lang: Lang }) {
                         <div>{t("fund.revenue")}<Show when={fund()!.financials!.periods?.revenues}><span class="dlg-note"> ({periodLabel(lang, fund()!.financials!.periods!.revenues)})</span></Show><b>{fmtM(fund()!.financials!.revenues_ttm)}</b></div>
                         <div>{t("fund.netIncome")}<Show when={fund()!.financials!.periods?.net_income}><span class="dlg-note"> ({periodLabel(lang, fund()!.financials!.periods!.net_income)})</span></Show><b>{fmtM(fund()!.financials!.net_income_ttm)}</b></div>
                         <div>{t("fund.assets")}<b>{fmtM(fund()!.financials!.total_assets)}</b></div>
-                        <div>EPS<b>{fund()!.financials!.eps != null ? "$" + fund()!.financials!.eps.toFixed(2) : "-"}</b></div>
+                        <div>EPS<b>{fund()!.financials!.eps != null ? (fund()!.financials!.eps < 0 ? "-$" : "$") + Math.abs(fund()!.financials!.eps).toFixed(2) : "-"}</b></div>
                         <div>{t("fund.cash")}<b>{fmtM(fund()!.financials!.cash)}</b></div>
                         <div>{t("fund.opcf")}<Show when={fund()!.financials!.periods?.operating_cf}><span class="dlg-note"> ({periodLabel(lang, fund()!.financials!.periods!.operating_cf)})</span></Show><b>{fmtM(fund()!.financials!.operating_cf_ttm)}</b></div>
                       </div>
@@ -1973,7 +2020,7 @@ export default function Dashboard(props: { lang: Lang }) {
                       <ul class="post-list">
                         <For each={fund()!.filings}>{(f) => (
                           <li>
-                            <a href={f.url} target="_blank" rel="noopener noreferrer">{f.form}{f.docDesc ? " · " + f.docDesc : ""}</a>
+                            <a href={f.url} target="_blank" rel="noopener noreferrer">{f.form}{f.docDesc && f.docDesc !== f.form ? " · " + f.docDesc : ""}</a>
                             <span class="post-meta">{f.date}</span>
                           </li>
                         )}</For>
