@@ -11,7 +11,7 @@
  * 순방문자가 두 번 세지지 않게 하려는 것이다.
  *
  * 원칙은 db.ts 와 같다: **페이지를 죽이지 않는다.** 집계에서 무엇이 실패해도 던지지 않는다.
- * 읽기는 scripts/visit-stats.mjs.
+ * 읽기는 visitStats.mjs (오너 페이지 /owner · scripts/visit-stats.mjs).
  */
 import type { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes } from "node:crypto";
@@ -112,11 +112,11 @@ export function ipHash(db: DatabaseSync, day: string, headers: Headers, clientAd
     .digest("hex").slice(0, 16);
 }
 
-/** 세는 대상: 사람이 연 HTML 페이지의 GET 200. API·정적 파일·봇·프리페치는 뺀다. */
+/** 세는 대상: 사람이 연 HTML 페이지의 GET 200. API·오너 페이지·정적 파일·봇·프리페치는 뺀다. */
 function countable(v: VisitInput): boolean {
   if (v.method !== "GET" || v.status !== 200) return false;
   if (!v.contentType?.toLowerCase().startsWith("text/html")) return false;
-  if (v.url.pathname.startsWith("/api/")) return false;
+  if (/^\/(api\/|owner(\/|$))/.test(v.url.pathname)) return false;
   const purpose = v.headers.get("sec-purpose") ?? v.headers.get("purpose") ?? "";
   if (/prefetch|prerender/i.test(purpose)) return false;
   return !isBot(v.headers.get("user-agent"));

@@ -154,6 +154,13 @@ CREATE TABLE IF NOT EXISTS visit_salt (
   day  TEXT PRIMARY KEY,
   salt TEXT NOT NULL
 );
+
+-- 오너 로그인 세션 (owner.ts). 토큰 원문은 두지 않는다. password_id 는 비밀번호 해시의 해시 — 바꾸면 옛 세션이 끊긴다
+CREATE TABLE IF NOT EXISTS owner_session (
+  token_hash  TEXT PRIMARY KEY,
+  password_id TEXT    NOT NULL,
+  expires_at  INTEGER NOT NULL   -- epoch sec
+);
 `;
 
 /**

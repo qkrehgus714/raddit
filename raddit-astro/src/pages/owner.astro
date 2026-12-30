@@ -1,0 +1,261 @@
+---
+// 오너 전용 방문 통계·의견 (#252). 공개 화면 어디에서도 여기로 링크하지 않는다.
+// 로그인 규칙은 lib/owner.ts, 집계는 lib/visitStats.mjs (스크립트와 같은 코드).
+// 의견·유입 주소는 외부 입력이라 중괄호 출력(자동 이스케이프)만 쓴다 — set:html 금지.
+import { randomBytes } from "node:crypto";
+import Layout from "@/layouts/Layout.astro";
+import { translate } from "@/lib/i18n";
+import { FEEDBACK_FILTERS, FEEDBACK_LIMIT, OWNER_HEADERS, ownerGate, ownerReport, PERIODS } from "@/lib/owner";
+
+const gate = ownerGate(Astro.request.headers);
+if ("deny" in gate && gate.deny !== 401) {
+  return new Response(gate.deny === 404 ? "Not found" : "지금은 통계를 열 수 없습니다.", {
+    status: gate.deny, headers: { ...OWNER_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+  });
+}
+
+const nonce = randomBytes(16).toString("base64url");
+for (const [k, v] of Object.entries(OWNER_HEADERS)) Astro.response.headers.set(k, v);
+Astro.response.headers.set("Content-Security-Policy", [
+  "default-src 'none'", `script-src 'nonce-${nonce}'`, "connect-src 'self'", "img-src 'self' data:",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com",
+  "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'",
+].join("; "));
+if ("deny" in gate) Astro.response.status = 401;
+
+const r = "deny" in gate ? null : ownerReport(gate.db, Astro.url.searchParams);
+const t = (k: Parameters<typeof translate>[1]) => translate("ko", k);
+const num = (n: number) => n.toLocaleString("ko-KR");
+const periodName = (d: number) => d === 1 ? "오늘" : `최근 ${d}일`;
+const shortDay = (day: string) => `${Number(day.slice(5, 7))}/${Number(day.slice(8))}`;
+const when = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const COLLECT: Record<string, string> = { history: "언급 이력, 마지막 기록", posts: "레딧 게시물, 마지막 글이 올라온 때", collect: "레딧 게시물, 마지막 수집 성공" };
+const ago = (sec: number) => {
+  const m = Math.max(0, Math.floor(Date.now() / 60_000 - sec / 60));
+  return m < 60 ? `${m}분 전` : m < 48 * 60 ? `${Math.floor(m / 60)}시간 전` : `${Math.floor(m / 1440)}일 전`;
+};
+
+const VIEWS: Record<string, string> = { rank: t("tab.rank"), signals: t("tab.signals"), detail: "종목 상세", list: t("ctl.list"), grid: t("ctl.grid") };
+const RANGES: Record<string, string> = { min: t("range.min"), day: t("range.day"), week: t("range.week"), month: t("range.month"), year: t("range.year") };
+const LANGS: Record<string, string> = { ko: "한국어", en: "영어" };
+const DEVICES: Record<string, string> = { desktop: "컴퓨터", mobile: "휴대폰", tablet: "태블릿" };
+const KINDS: Record<string, string> = {
+  real: "전체", useful: t("fb.kind.useful"), confusing: t("fb.kind.confusing"), bug: t("fb.kind.bug"), feature: t("fb.kind.feature"), test: "시험",
+};
+const action = (s: string) => {
+  const [name = "", value = ""] = s.split(" ");
+  if (name === "tab") return `화면 · ${VIEWS[value] ?? value}`;
+  if (name === "range") return `차트 기간 · ${RANGES[value] ?? value}`;
+  if (name === "share") return `공유 · ${value === "site" ? "사이트" : value}`;
+  return s;
+};
+const screen = (s: string) => s.startsWith("detail:") ? `${s.slice(7)} 상세` : s === "list" ? `${t("tab.rank")} (${t("ctl.list")})` : s === "grid" ? `${t("tab.rank")} (${t("ctl.grid")})` : VIEWS[s] ?? s;
+
+const NONE = "(none)";
+type Row = { name: string; views: number; visitors: number };
+const group = (title: string, unit: string, rows: Row[], empty: string) => ({ title, unit, rows, empty });
+const groups = r ? [
+  group("외부 사이트", "조회", r.referrers.map(x => ({ ...x, name: x.host === NONE ? "직접 열었거나 알 수 없음" : x.host })), "이 기간에 방문이 없습니다."),
+  group("홍보 링크 (utm_source)", "조회", r.utm.map(x => ({ ...x, name: x.source === NONE ? "표시 없는 링크" : x.source })), "이 기간에 방문이 없습니다."),
+  group("많이 연 종목", "열기", r.tickers.map(x => ({ ...x, name: x.ticker })), "이 기간에 연 종목이 없습니다."),
+  group("많이 쓴 기능", "횟수", r.actions.map(x => ({ ...x, name: action(x.action) })), "이 기간에 쓴 기능이 없습니다."),
+  group("언어", "조회", r.langs.map(x => ({ ...x, name: x.lang === NONE ? "기록 전" : LANGS[x.lang] ?? x.lang })), "이 기간에 방문이 없습니다."),
+  group("기기", "조회", r.devices.map(x => ({ ...x, name: x.device === NONE ? "기록 전" : DEVICES[x.device] ?? x.device })), "이 기간에 방문이 없습니다."),
+] : [];
+const peak = r ? Math.max(1, ...r.daily.map(d => d.visitors)) : 1;
+const fbTotal = r ? Object.entries(r.feedbackCounts).reduce((a, [k, n]) => a + (k === "test" ? 0 : n), 0) : 0;
+const fbCount = (k: string) => k === "real" ? fbTotal : r?.feedbackCounts[k] ?? 0;
+---
+
+<Layout lang="ko" privateTitle="raddit 방문 통계">
+  <main class="wrap own">
+    {!r ? (
+      <form class="card own-login" id="login" method="post">
+        <h1 class="h3">방문 통계</h1>
+        <label for="pw">비밀번호</label>
+        <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus maxlength="200" aria-describedby="err">
+        <p id="err" class="own-err" role="alert"></p>
+        <button class="btn" type="submit">로그인</button>
+      </form>
+    ) : (
+      <>
+        <header class="own-hd">
+          <h1 class="h3">방문 통계</h1>
+          <button class="btn" type="button" id="logout">로그아웃</button>
+        </header>
+
+        <section class:list={["card own-sec own-col", { late: r.collection.stale }]}>
+          <h2 class="h3">수집 상태</h2>
+          <ul>
+            {r.collection.items.map(i => (
+              <li class:list={{ late: i.stale }}>
+                <span>{COLLECT[i.key]}</span>
+                <span class="num">{i.at == null ? "기록을 찾지 못함" : `${when.format(i.at * 1000)} (${ago(i.at)})`}</span>
+                <b>{i.stale ? "지연" : "정상"}</b>
+              </li>
+            ))}
+          </ul>
+          {r.collection.retrying && <p class="sub">수집기는 돌고 있지만 레딧 글을 받아오지 못하고 있습니다.</p>}
+        </section>
+
+        <div class="own-tiles">
+          {r.totals.map(x => (
+            <div class="stat">
+              <div class="k">{periodName(x.days)}</div>
+              <b>{num(x.visitors)}<span class="u">명</span></b>
+              <div class="s">조회 {num(x.views)}</div>
+            </div>
+          ))}
+        </div>
+        <p class="sub">여러 날 방문자는 날마다 센 수의 합이라, 이틀 온 사람은 두 번 셉니다. 하루는 한국 시간 오전 9시에 바뀝니다.</p>
+
+        <section class="card own-sec">
+          <h2 class="h3">날마다 온 방문자 <small>최근 30일</small></h2>
+          {r.totals[2]!.views === 0 ? <p class="post-empty">아직 방문 기록이 없습니다. 누군가 사이트를 열면 여기에 나타납니다.</p> : (
+            <>
+              <div class="own-peak num">{num(peak)}명</div>
+              <div class="own-bars" aria-hidden="true">
+                {r.daily.map(d => (
+                  <span title={`${shortDay(d.day)} · 방문자 ${num(d.visitors)}명 · 조회 ${num(d.views)}`}>
+                    {d.visitors > 0 && <i style={`height:${(d.visitors / peak * 100).toFixed(1)}%`} />}
+                  </span>
+                ))}
+              </div>
+              <div class="own-axis num" aria-hidden="true"><span>{shortDay(r.daily[0]!.day)}</span><span>{shortDay(r.daily[15]!.day)}</span><span>오늘</span></div>
+              <details>
+                <summary>날짜별 숫자</summary>
+                <table class="own-t">
+                  <thead><tr><th scope="col">날짜</th><th scope="col">방문자</th><th scope="col">조회</th></tr></thead>
+                  <tbody>{r.daily.filter(d => d.views > 0).reverse().map(d => <tr><td>{shortDay(d.day)}</td><td>{num(d.visitors)}</td><td>{num(d.views)}</td></tr>)}</tbody>
+                </table>
+              </details>
+            </>
+          )}
+        </section>
+
+        <div class="own-row" id="detail">
+          <h2 class="h3">들어온 곳과 쓴 기능</h2>
+          <nav class="own-seg" aria-label="기간">
+            {PERIODS.map(d => <a href={`?days=${d}&kind=${r.kind}#detail`} aria-current={d === r.days ? "true" : undefined}>{d === 1 ? "오늘" : `${d}일`}</a>)}
+          </nav>
+        </div>
+        <div class="dsecs own-groups">
+          {groups.map(g => (
+            <section class="card own-sec">
+              <h3 class="h3">{g.title}</h3>
+              {g.rows.length === 0 ? <p class="post-empty">{g.empty}</p> : (
+                <table class="own-t">
+                  <thead><tr><th scope="col"><span class="sr">이름</span></th><th scope="col">방문자</th><th scope="col">{g.unit}</th></tr></thead>
+                  <tbody>{g.rows.map(x => <tr><td>{x.name}</td><td>{num(x.visitors)}</td><td>{num(x.views)}</td></tr>)}</tbody>
+                </table>
+              )}
+            </section>
+          ))}
+        </div>
+
+        <section class="card own-sec" id="feedback">
+          <h2 class="h3">최근 의견</h2>
+          <nav class="own-kinds" aria-label="의견 종류">
+            {FEEDBACK_FILTERS.map(k => <a href={`?days=${r.days}&kind=${k}#feedback`} aria-current={k === r.kind ? "true" : undefined}>{KINDS[k]} {num(fbCount(k))}</a>)}
+          </nav>
+          {r.feedback.length === 0 ? <p class="post-empty">{r.kind === "real" ? "아직 의견이 없습니다." : "이 종류의 의견이 없습니다."}</p> : (
+            <ul class="own-fb">
+              {r.feedback.map(f => (
+                <li>
+                  <p class="own-msg">{f.message}</p>
+                  <div class="post-meta">
+                    {[KINDS[f.kind] ?? f.kind, when.format(f.ts * 1000), f.screen && screen(f.screen), f.lang && (LANGS[f.lang] ?? f.lang), f.device && (DEVICES[f.device] ?? f.device)].filter(Boolean).join(" · ")}
+                  </div>
+                  {f.email && <div class="post-meta own-mail">{f.email}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {fbCount(r.kind) > FEEDBACK_LIMIT && <p class="sub">최근 {FEEDBACK_LIMIT}건만 보입니다.</p>}
+        </section>
+      </>
+    )}
+  </main>
+
+  <script is:inline nonce={nonce}>
+    (function () {
+      var post = function (url, body) {
+        return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) });
+      };
+      var form = document.getElementById("login"), out = document.getElementById("logout");
+      if (form) form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        var pw = document.getElementById("pw"), err = document.getElementById("err"), btn = form.querySelector("button");
+        btn.disabled = true; err.textContent = "";
+        post("/api/owner/login", { password: pw.value }).then(function (r) {
+          if (r.ok) { location.reload(); return; }
+          btn.disabled = false; pw.select();
+          err.textContent = r.status === 401 ? "비밀번호가 맞지 않습니다."
+            : r.status === 429 ? "여러 번 틀려 잠시 막았습니다. " + Math.max(1, Math.ceil(Number(r.headers.get("Retry-After")) / 60)) + "분 뒤에 다시 해 주세요."
+            : "지금은 로그인할 수 없습니다. 잠시 뒤 다시 해 주세요.";
+        }).catch(function () { btn.disabled = false; err.textContent = "서버에 연결하지 못했습니다."; });
+      });
+      if (out) out.addEventListener("click", function () {
+        out.disabled = true;
+        post("/api/owner/logout", {}).then(function (r) {
+          if (r.ok) location.reload(); else { out.disabled = false; out.textContent = "로그아웃 실패, 다시 누르기"; }
+        }).catch(function () { out.disabled = false; out.textContent = "로그아웃 실패, 다시 누르기"; });
+      });
+    })();
+  </script>
+</Layout>
+
+<style>
+  .own { max-width: 980px; }
+  .own-login { max-width: 340px; margin: 12vh auto 0; padding: 20px; display: grid; gap: 10px; }
+  .own-login label { font-weight: 600; font-size: 14px; margin-top: 6px; }
+  .own-login input { width: 100%; font: 500 16px/1.4 var(--f); color: var(--ink); background: var(--bg); border: 2px solid var(--bd); border-radius: 12px; padding: 8px 10px; }
+  .own-login .btn { justify-self: start; }
+  .own-err { margin: 0; font-size: 13px; font-weight: 600; color: var(--err); }
+  .own-err:empty { display: none; }
+  .own-hd, .own-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .own-hd .h3 { font-size: 26px; }
+  .own-row { margin-top: 28px; }
+  .own-col.late { border-color: var(--err); box-shadow: 4px 4px 0 var(--err); }
+  .own-col ul { list-style: none; margin: 6px 0 0; padding: 0; font-size: 14px; }
+  .own-col li { display: grid; grid-template-columns: minmax(0, 1fr) auto 40px; gap: 2px 14px; padding: 7px 0; border-top: 1px solid var(--line); }
+  .own-col li:first-child { border-top: 0; }
+  .own-col li b { text-align: right; color: var(--ink-2); }
+  .own-col li.late b, .own-col li.late .num { color: var(--err); font-weight: 800; }
+  .own-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+  .own-tiles b { font-size: 26px; }
+  .own-tiles .u { font-size: .6em; margin-left: 2px; }
+  .own > .sub { margin-top: 8px; }
+  .own-sec { padding: 14px 18px; margin-top: 18px; min-width: 0; }
+  .own-groups { margin-top: 12px; }
+  .own-groups .own-sec { margin-top: 0; }
+  .own-groups .h3 { font-size: 16px; }
+  .own-sec small { font: 500 12px var(--mono); color: var(--ink-3); letter-spacing: 0; }
+  .own-peak { font: 500 11px var(--mono); color: var(--ink-3); margin-top: 10px; }
+  .own-bars { display: flex; gap: 2px; height: 140px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--ink-3); }
+  .own-bars span { flex: 1; min-width: 0; display: flex; align-items: flex-end; justify-content: center; }
+  .own-bars span:hover { background: var(--soft); }
+  .own-bars i { width: 100%; max-width: 24px; min-height: 2px; background: var(--pur); border-radius: 4px 4px 0 0; }
+  .own-axis { display: flex; justify-content: space-between; font: 500 11px var(--mono); color: var(--ink-3); margin-top: 4px; }
+  .own details { margin-top: 10px; }
+  .own summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
+  .own-t { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .own-t th { font: 500 11px var(--mono); color: var(--ink-3); text-align: right; padding: 4px 0 4px 12px; white-space: nowrap; }
+  .own-t td { padding: 6px 0 6px 12px; text-align: right; border-top: 1px solid var(--line); vertical-align: top; }
+  .own-t th:first-child, .own-t td:first-child { text-align: left; padding-left: 0; overflow-wrap: anywhere; }
+  .own-seg, .own-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+  .own-kinds { margin-top: 10px; }
+  .own-seg a, .own-kinds a { border: 2px solid var(--bd); border-radius: 99px; background: var(--card); color: var(--ink-2); padding: 6px 12px; font: 800 13px var(--f); text-decoration: none; }
+  .own-seg a[aria-current], .own-kinds a[aria-current] { background: var(--ink); color: var(--bg); }
+  .own-fb { list-style: none; margin: 8px 0 0; padding: 0; }
+  .own-fb li { padding: 12px 0; border-top: 1px solid var(--line); }
+  .own-fb li:first-child { border-top: 0; }
+  .own-msg { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .own-mail { overflow-wrap: anywhere; user-select: all; }
+  @media (max-width: 640px) {
+    .own-col li { grid-template-columns: minmax(0, 1fr) auto; }
+    .own-col li .num { grid-row: 2; grid-column: 1 / -1; }
+    .own-sec { padding: 12px 14px; }
+    .own-tiles { gap: 8px; } .own-tiles b { font-size: 21px; } .own-tiles .stat { padding: 8px 10px; }
+  }
+</style>
