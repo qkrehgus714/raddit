@@ -32,6 +32,8 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Test (vitest)
         run: npm test
+      - name: Test (tools/daily-card)
+        run: node --test ../tools/daily-card/*.test.mjs
       - name: Type check (astro check)
         run: npx astro check
       - name: Build
