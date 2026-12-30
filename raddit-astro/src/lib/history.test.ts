@@ -359,6 +359,17 @@ describe("nextDelayMs — 폴러가 정시 격자에서 밀리지 않게 한다"
     expect(hourBucket(fireAt)).toBe(hourBucket(H13 + HOUR));
   });
 
+  // 실제로 12-10 16시가 이렇게 비었다 — 15:59 기동 수집이 16:02 에 끝나 17시까지 기다렸다.
+  it("수집이 정시를 넘겨 끝나면 새 시각 칸을 바로 수집한다", () => {
+    const started = hourBucket(H13);
+    const d = nextDelayMs(0, H13 + HOUR + 2 * MIN, started);
+    expect(d).toBeLessThanOrEqual(1_000);
+    // 정시 직후면 오프셋까지는 기다린다
+    expect(nextDelayMs(0, H13 + HOUR + 5_000, started)).toBe(HISTORY.HOUR_OFFSET_MS - 5_000);
+    // 같은 시각 안에서 끝났으면 그대로 다음 정시
+    expect(nextDelayMs(0, past(3), started)).toBe(nextDelayMs(0, past(3)));
+  });
+
   // 예전 코드는 failStreak >= 3 에서만 백오프를 걸었는데, 그 백오프(10분)가 정상
   // 주기(1시간)보다 짧았다. 그래서 1~2회 실패에는 재시도가 아예 없었고 그 시각
   // 버킷이 영구 손실됐다. 실제로 09-01 09시가 그렇게 비었다.

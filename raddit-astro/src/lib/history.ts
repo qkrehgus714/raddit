@@ -267,10 +267,16 @@ export async function collectOnce(
  *
  * 실패했으면 다음 정시까지 기다리지 않고 **같은 버킷 안에서** 다시 시도한다.
  * 다만 재시도가 정시를 넘어가면 다음 버킷만 늦출 뿐이라 거기서 잘라낸다.
+ *
+ * `doneTs`(방금 저장한 버킷)를 주면, 수집이 정시를 넘겨 끝났을 때 새 버킷을 바로 받는다.
+ * 15:59 기동 수집이 16:02 에 끝나 17시까지 기다리는 바람에 16시 칸이 빈 적이 있다(12-10).
  */
-export function nextDelayMs(failStreak: number, nowMs: number): number {
+export function nextDelayMs(failStreak: number, nowMs: number, doneTs?: number): number {
   const toNextTick = HISTORY.POLL_MS - (nowMs % HISTORY.POLL_MS) + HISTORY.HOUR_OFFSET_MS;
-  if (failStreak <= 0) return toNextTick;
+  if (failStreak <= 0) {
+    if (doneTs == null || hourBucket(nowMs) <= doneTs) return toNextTick;
+    return Math.max(1_000, HISTORY.HOUR_OFFSET_MS - (nowMs % HISTORY.POLL_MS));
+  }
   const retry = HISTORY.FAIL_RETRY_MS * 2 ** (failStreak - 1);
   return Math.min(retry, toNextTick);
 }
@@ -298,15 +304,17 @@ export function ensureHistoryCollect(): void {
   console.log("[history] 이력 수집 시작 (매시 정시)");
 
   const tick = async () => {
+    let doneTs: number | undefined;
     try {
       const r = await collectOnce();
       failStreak = 0;
+      doneTs = r.ts;
       console.log(`[history] ts=${r.ts} 언급 ${r.mentions} · 시세 ${r.quotes}`);
     } catch (e) {
       failStreak++;
       console.error(`[history] 수집 실패 (${failStreak}연속):`, e instanceof Error ? e.message : e);
     }
-    setTimeout(tick, nextDelayMs(failStreak, Date.now())).unref?.();
+    setTimeout(tick, nextDelayMs(failStreak, Date.now(), doneTs)).unref?.();
   };
   setTimeout(tick, HISTORY.START_DELAY_MS).unref?.();
 }
