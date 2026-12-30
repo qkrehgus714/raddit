@@ -30,6 +30,7 @@ export function sortRows<T extends RowLike>(rows: readonly T[], key: string, dir
 }
 
 export function rankMove(d: RowLike): { cls: "new" | "up" | "down" | "flat"; txt: string } {
+  if (d.noPrev) return { cls: "flat", txt: "–" }; // 하루 전 값을 주지 않는 출처 — 새로 들어온 것이 아니다
   if (!d.rank_24h_ago) return { cls: "new", txt: "NEW" };
   const diff = d.rank_24h_ago - d.rank;
   if (diff > 0) return { cls: "up", txt: "▲" + diff };

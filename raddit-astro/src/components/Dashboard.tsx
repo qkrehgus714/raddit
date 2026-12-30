@@ -17,6 +17,8 @@ import Help from "./Help";
 import { chartTz, displayTz, fromKst, hmsLabel, timeLabel, tzLabel } from "../lib/displayTime";
 import { tickerFromUrl, urlWithTicker } from "../lib/tickerUrl";
 import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
+import { sourceNote } from "../lib/sourceNote";
+import type { MentionSourceInfo } from "../lib/mentionSource";
 import { flipCapture, flipPlay, roll, rollDir } from "../lib/motion";
 import { Sfx } from "../lib/sound";
 import { WORD_TICKERS } from "../lib/wordTickers";
@@ -197,6 +199,11 @@ export default function Dashboard(props: { lang: Lang }) {
   type Session = "overnight" | "pre" | "regular" | "post" | "closed";
   const [sigSession, setSigSession] = createSignal<Session | null>(null);
   const [sigErr, setSigErr] = createSignal("");
+  // 언급 수의 출처 — 목록과 신호는 따로 받으므로 따로 든다
+  const [src, setSrc] = createSignal<MentionSourceInfo | null>(null);
+  const [sigSrc, setSigSrc] = createSignal<MentionSourceInfo | null>(null);
+  const srcNote = () => marketVal() === "stocks" ? sourceNote(lang, viewMode() === "signals" ? sigSrc() : src()) : null;
+  const altSrc = () => marketVal() === "stocks" && src() != null && src()!.id !== "apewisdom";
   const [sigLoading, setSigLoading] = createSignal(false);
   const [unrelOpen, setUnrelOpen] = createSignal(false);
   // 최근 7일 신호 기록 (F2) — 사실만: 언제·어떤 등급·그때 가격·저장된 최근 가격
@@ -229,6 +236,7 @@ export default function Dashboard(props: { lang: Lang }) {
       setSigRows(d.items ?? []);
       setSigUnrelated(d.unrelated ?? []);
       setSigSession(d.session ?? null);
+      setSigSrc(d.source ?? null);
       setSigErr("");
     } catch {
       setSigErr(t("sig.loadFailed"));
@@ -462,7 +470,9 @@ export default function Dashboard(props: { lang: Lang }) {
         extPrice: d.quote ? d.quote.ext_price ?? null : null,
         bidAskPct: d.buy_ratio_pct ?? null,
         bidAskTotal: d.bidAskTotal ?? null,
+        noPrev: data.source != null && data.source.id !== "apewisdom",
       }));
+      setSrc(data.source ?? null);
       setRows(filtered);
       setScanned(data.scanned);
       setSnapshot(t("header.asOf", { t: fromKst(data.generated_at, lang), tz: tzLabel(lang) }));
@@ -966,7 +976,7 @@ export default function Dashboard(props: { lang: Lang }) {
       if (!d && ctx.regular != null) setDlgPrice(fmtPrice(ctx.regular));
     } else if (d) {
       const mv = rankMove(d);
-      setDlgRedditInfo(t("dlg.reddit", { m: d.mentions, up: d.upvotes, move: mv.txt }));
+      setDlgRedditInfo(t("dlg.reddit", { m: d.mentions, up: d.upvotes ?? "–", move: mv.txt }));
     } else {
       // 목록(가격 필터를 거친 것)에 없으면 상세 언급 이력의 마지막 정시 스냅샷으로 채운다 (B1) — 받기 전엔 '불러오는 중'
       redditFallbackTicker = ticker;
@@ -1436,7 +1446,7 @@ export default function Dashboard(props: { lang: Lang }) {
               </g>
             </svg>
             <div class="mt">
-              <div class="lbl">{t("hero.tracked", { scope: meterScope() })}</div>
+              <div class="lbl">{altSrc() ? `${t("src.today")} · Tradestie` : t("hero.tracked", { scope: meterScope() })}</div>
               <div class="val"><Roll v={rows().length ? fmtInt(lang, hero().tracked) : "–"} /></div>
               <div class="lbl">{t("hd.scanned", { n: scanned() ? fmtInt(lang, tiles().scanned) : "–" })}</div>
             </div>
@@ -1479,6 +1489,10 @@ export default function Dashboard(props: { lang: Lang }) {
           </Show>
           <span class="cycle" aria-hidden="true"><i classList={{ run: loading() || (sigLoading() && viewMode() === "signals") }} /></span>
         </nav>
+
+        <Show when={srcNote()}>{(n) => (
+          <p class="src-note" role="status">{n().text}<Show when={n().href}>{" "}<a href={n().href!} target="_blank" rel="noopener">Tradestie</a></Show></p>
+        )}</Show>
 
         {/* 요약 타일 — 게이지 밖의 숫자들. 목록(필터 통과 종목) 기준이라 전체 종목을 그리는 신호 탭에서는 숨긴다 (점검 D5) */}
         <section hidden={activeTab() === "signals"} class="stats ent" style={{ "--i": 2 }} aria-label={t("hero.aria")}>
@@ -1641,7 +1655,7 @@ export default function Dashboard(props: { lang: Lang }) {
                   const mv = rankMove(d);
                   const delta = d.mentions_24h_ago != null
                     ? (d.mentions - d.mentions_24h_ago >= 0 ? "+" : "") + (d.mentions - d.mentions_24h_ago)
-                    : t("list.newDelta");
+                    : d.noPrev ? "" : t("list.newDelta");
                   const ext = extChgHtml(d, lang);
                   const k = `${marketVal()}:${d.ticker}`;
                   const thin = (d.bidAskTotal ?? 0) < 100;
@@ -1664,7 +1678,7 @@ export default function Dashboard(props: { lang: Lang }) {
                         <div class="hbar"><i style={{ "--w": `${Math.max(2, d.mentions / maxMentions() * 100).toFixed(1)}%` }} /></div>
                         <div class="hm">
                           <span data-cell><b><Roll v={String(d.mentions)} k={k + ":m"} flash /></b></span>
-                          <span>{t("col.mentions")}</span>
+                          <span>{d.noPrev ? t("src.today") : t("col.mentions")}</span>
                           <span class="mdelta" title={t("list.deltaTitle")}>{delta}</span>
                           <span class={`dchip ${mv.cls}`} title={t("col.move")}>{mv.txt}</span>
                         </div>
@@ -1676,7 +1690,7 @@ export default function Dashboard(props: { lang: Lang }) {
                         </Show>
                       </div>
                       <div class="more">
-                        <div>{t("col.upvotes")}<b>{fmtInt(lang, d.upvotes ?? 0)}</b></div>
+                        <div>{t("col.upvotes")}<b>{d.upvotes == null ? "–" : fmtInt(lang, d.upvotes)}</b></div>
                         <div classList={{ thin }} title={d.bidAskPct == null ? "" : thin ? t("list.bidaskThin") : t("list.bidaskTitle", { buy: Math.round(d.bidAskPct), sell: 100 - Math.round(d.bidAskPct) })}>
                           {d.bidAskPct != null ? t("card.buy", { v: Math.round(d.bidAskPct) }) : t("col.bidask")}
                           <Show when={d.bidAskPct != null} fallback={<b>-</b>}><span class="buy" style={{ "--b": `${d.bidAskPct}%` }} /></Show>
@@ -1881,8 +1895,8 @@ export default function Dashboard(props: { lang: Lang }) {
               <Show when={rows().find(r => r.ticker === dlgTicker())} fallback={<p class="kv-text">{dlgRedditInfo()}</p>}>
                 {(r) => (
                   <div class="kv">
-                    <div>{t("dlg.kvMentions")}<b>{fmtInt(lang, r().mentions)}</b></div>
-                    <div>{t("col.upvotes")}<b>{fmtInt(lang, r().upvotes ?? 0)}</b></div>
+                    <div>{r().noPrev ? t("src.today") : t("dlg.kvMentions")}<b>{fmtInt(lang, r().mentions)}</b></div>
+                    <div>{t("col.upvotes")}<b>{r().upvotes == null ? "–" : fmtInt(lang, r().upvotes)}</b></div>
                     <div>{t("col.rank")}<b>#{r().rank}</b></div>
                     <div>{t("col.move")}<b>{rankMove(r()).txt}</b></div>
                   </div>

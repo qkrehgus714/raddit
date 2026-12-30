@@ -330,3 +330,42 @@ describe("refreshLive — 장외 시간 실시간 점(언급만)", () => {
     expect(getMentionLive(["CRWD"]).m.CRWD).toEqual([15, 5, 1, "-"]);
   });
 });
+
+describe("다른 출처(Tradestie)로 계산할 때", () => {
+  const ALT = { id: "tradestie" as const, reason: "error" as const, since: null };
+  const altTable = (rows: Array<[string, number]>) => ({ snapCount: 168, days: 7, byTicker: new Map(rows) });
+  const bare = (ticker: string, mentions: number): MentionItem => ({ rank: 1, ticker, mentions, upvotes: null });
+
+  it("출처를 응답에 밝히고, 이벤트 이력에는 쓰지 않는다", async () => {
+    const p = await computeSignals(deps({ mentions: [bare("ORCL", 62)], baseline: () => altTable([["ORCL", 3]]) }), NOW * 1000, ALT);
+    expect(p.source).toEqual(ALT);
+    expect(p.items.map(i => i.ticker)).toEqual(["ORCL"]);
+    expect(p.events).toEqual([]);
+    expect(recentEvents(getDb()!, NOW)).toEqual([]);
+  });
+
+  it("하루가 덜 지나 전체가 적어도 시장 배수로 평소를 낮추지 않는다 — 가짜 급증 방지", async () => {
+    const names = Array.from({ length: 40 }, (_, i) => `T${String.fromCharCode(65 + (i % 26))}${i > 25 ? "X" : "Y"}`);
+    const p = await computeSignals(deps({ mentions: names.map(n => bare(n, 10)), baseline: () => altTable(names.map(n => [n, 40])) }), NOW * 1000, ALT);
+    expect(p.baseline.market_factor).toBe(1);
+    expect(p.items).toEqual([]);
+  });
+
+  it("출처가 바뀌면 앞 출처의 등급·한 시간 전 값·실시간 점을 이어받지 않는다", async () => {
+    await computeSignals(deps({ mentions: [mention("CRWD", 300, 10)] }), NOW * 1000);
+    expect(getMentionLive([]).m.CRWD).toBeDefined();
+    // CRWD 18 : 평소 8 — 새로 켜질 만큼은 아니고, 이전 등급이 남아 있으면 유지되는 값
+    const p = await computeSignals(deps({ mentions: [bare("CRWD", 18), bare("ORCL", 62)], baseline: () => altTable([["CRWD", 8]]) }), (NOW + H) * 1000, ALT);
+    expect(p.items.map(i => i.ticker)).toEqual(["ORCL"]);
+    expect(getMentionLive(["CRWD"]).m).toEqual({});
+    const back = await computeSignals(deps({ mentions: [mention("ORCL", 400, 10)] }), (NOW + 2 * H) * 1000);
+    expect(back.items[0].accel_1h).toBeNull();
+    expect(back.source.id).toBe("apewisdom");
+  });
+
+  it("다른 출처를 쓰는 동안에는 장외 실시간 점도 새로 그리지 않는다", async () => {
+    await computeSignals(deps({ mentions: [bare("ORCL", 62)], baseline: () => altTable([]) }), NOW * 1000, ALT);
+    await refreshLive(deps({ mentions: [mention("CRWD", 300, 10)] }), (NOW + H) * 1000);
+    expect(getMentionLive(["CRWD"]).m).toEqual({});
+  });
+});

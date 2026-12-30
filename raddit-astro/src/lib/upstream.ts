@@ -70,7 +70,8 @@ export interface MentionItem {
   ticker: string;
   name?: string;
   mentions: number;
-  upvotes: number;
+  /** 업보트를 주지 않는 출처면 null (mentionSource.ts) */
+  upvotes: number | null;
   rank_24h_ago?: number;
   mentions_24h_ago?: number;
   quote?: Quote | null;

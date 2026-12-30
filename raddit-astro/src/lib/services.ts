@@ -5,6 +5,7 @@ import { TtlCache } from "./cache";
 import { analyze, computeOverlays } from "./indicators";
 import type { Point, Analysis, OverlayRow } from "./indicators";
 import * as up from "./upstream";
+import { resolveMentions, type MentionSourceInfo } from "./mentionSource";
 import { postsHealth, type PostsHealth } from "./postsHealth";
 import { kstDateTime, kstTime } from "./tz";
 
@@ -28,6 +29,8 @@ export interface DataPayload {
   filter: string;
   max_price: number;
   scanned: number;
+  /** 이 목록의 언급 수가 어느 출처 값인지 */
+  source: MentionSourceInfo;
   items: up.MentionItem[];
 }
 
@@ -36,7 +39,8 @@ export async function getData(
 ): Promise<DataPayload> {
   const key = `${market}|${filterName}|${maxPrice}|${minMentions}`;
   return dataCache.getOrCompute(key, async () => {
-    const all = (await up.fetchMentions(filterName, market)).filter(it => it.mentions >= minMentions);
+    const { items: mentions, source } = await resolveMentions(filterName, market);
+    const all = mentions.filter(it => it.mentions >= minMentions);
     // 전수 batch 가격조회 (상위 N slice 제거 — 페니주식이 멘션 하위권에 묻혀 누락되는 문제 방지)
     await up.attachQuotesBatch(all);
     // Yahoo 대량 실패(429 등) 시 빈 결과가 캐시를 덮어쓰는 것을 방지 — 누락률이 비정상적으로
@@ -74,6 +78,7 @@ export async function getData(
       filter: filterName,
       max_price: maxPrice,
       scanned: all.length,
+      source,
       items,
     };
   });
