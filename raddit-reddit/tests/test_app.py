@@ -33,6 +33,7 @@ def test_rpc_returns_contract_shape_from_db(tmp_path, monkeypatch):
         "posts": [{"title": "Is $gme dead? GME holders",
                    "url": "https://www.reddit.com/r/wallstreetbets/comments/a/",
                    "subreddit": "wallstreetbets", "ts": now - 60}],
+        "latest_post_ts": now - 30,
     }
 
 
@@ -41,7 +42,7 @@ def test_rpc_empty_db_returns_empty_list_not_error(tmp_path, monkeypatch):
     with TestClient(app_module.app) as client:
         r = client.get("/rpc/reddit-posts", params={"ticker": "TNXP"})
     assert r.status_code == 200
-    assert r.json() == {"ticker": "TNXP", "posts": []}
+    assert r.json() == {"ticker": "TNXP", "posts": [], "latest_post_ts": None}
 
 
 def test_collector_disabled_does_not_start_thread(tmp_path, monkeypatch):

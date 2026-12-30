@@ -20,6 +20,7 @@ log = logging.getLogger("raddit-reddit.collector")
 
 DEFAULT_INTERVAL = 3.0  # 초 — 요청 간 최소 간격
 DEFAULT_OVERLAP = 6 * 3600  # 초 — 재확인 구간
+MAX_WAIT = 6 * 3600  # 초 — 원천이 통째로 멈춘 동안 늘리는 대기의 상한
 DEFAULT_MAX_PAGES = 60  # 서브레딧당 주기별 상한 (wsb 30일 백필 ≈ 46페이지)
 
 
@@ -110,6 +111,11 @@ def collect_once(
         backfilled = store.get_meta(f"backfilled:{sub}") is not None
         latest = store.latest_created(sub) if backfilled else None
         after = floor if latest is None else max(floor, latest - overlap)
+        # 오래 멈췄다 이어 받는 도중 또 끊기면 최신 글만 저장돼 latest 가 앞서간다. 메우던 시작점을
+        # 적어 두고 끝까지 받을 때까지 거기서 다시 시작한다.
+        resume = store.get_meta(f"resume:{sub}")
+        if latest is not None and resume:
+            after = max(floor, min(after, int(resume)))
         before: Optional[int] = None
         for page in range(pages):
             if page == 0 and first_page is not None:
@@ -133,6 +139,11 @@ def collect_once(
             if before is not None and oldest >= before:
                 break  # 진전 없음 — 무한 루프 방지
             before = oldest
+            if backfilled and not resume:
+                resume = str(after)
+                store.set_meta(f"resume:{sub}", resume)
+        if resume:
+            store.set_meta(f"resume:{sub}", "")
 
     def collect_ticker_sub(ticker: str, cand: str, alias: bool) -> None:
         st = store.sub_status(ticker, cand)
@@ -175,12 +186,16 @@ def collect_once(
             jobs.append((cand, (lambda t=ticker, c=cand, a=alias: collect_ticker_sub(t, c, a))))
 
     rate_limited = False
+    answered = 0  # 응답한 기본 서브레딧 수
     ticker_errors: list[str] = []
     for i, (name, job) in enumerate(jobs):
+        if i == len(subreddits) and errors and not answered:
+            break  # 원천이 통째로 멈춤 — 종목 서브레딧까지 두드려 '탐색 실패'(1일 대기)로 적지 않는다
         # 종목 서브레딧 실패는 기본 6곳 수집의 성공 여부(last_success)에 넣지 않는다
         errs = errors if i < len(subreddits) else ticker_errors
         try:
             job()
+            answered += i < len(subreddits)
         except reddit.RateLimited as exc:
             log.warning("arctic shift 429 on r/%s (reset=%s) — 이번 주기 중단", name, exc.reset)
             errs.append(name)
@@ -197,7 +212,7 @@ def collect_once(
     store.set_meta("last_attempt", str(now))
     log.info("수집 완료: 저장 %d, 정리 %d, 실패 %s", saved, purged, errors or "없음")
     return {"saved": saved, "purged": purged, "errors": errors, "ticker_errors": ticker_errors,
-            "rate_limited": rate_limited}
+            "rate_limited": rate_limited, "all_failed": bool(errors) and not answered}
 
 
 def run_forever(
@@ -207,12 +222,23 @@ def run_forever(
     collect: Callable[..., dict] = collect_once,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
-    """period 초마다 collect 실행. 예외가 나도 루프는 계속된다."""
+    """period 초마다 collect 실행. 예외가 나도 루프는 계속된다.
+
+    기본 서브레딧이 모두 실패한 주기가 이어지면 대기를 두 배씩 최대 MAX_WAIT 까지 늘리고,
+    하나라도 응답하면 period 로 돌아간다.
+    """
     subreddits = list(subreddits)
+    wait = period
+    down = False
     while True:
         started = time.monotonic()
         try:
-            collect(store, subreddits)
+            failed = bool((collect(store, subreddits) or {}).get("all_failed"))
         except Exception:  # noqa: BLE001 — 수집기는 절대 죽지 않는다
             log.exception("수집 주기 예외")
-        sleep(max(1.0, period - (time.monotonic() - started)))
+            failed = False  # 우리 쪽 오류 — 원천이 멈춘 것이 아니다
+        wait = min(wait * 2, max(MAX_WAIT, period)) if failed and down else period
+        down = failed
+        if wait > period:
+            log.warning("원천이 계속 응답하지 않음 — 다음 시도까지 %d분", wait // 60)
+        sleep(max(1.0, wait - (time.monotonic() - started)))

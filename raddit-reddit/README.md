@@ -22,6 +22,10 @@
   뒤늦게 제거된 글도 DB에서 지운다.
 - RPC는 외부 호출 없이 DB만 읽는다(수 ms). 수집이 실패해도 마지막 데이터를 그대로 준다.
 - 최초 실행 시 30일 백필(약 95페이지, 수 분)이 한 번 돈다.
+- **원천이 멈췄는지는 `latest_post_ts`(가장 최근 글의 작성 시각)로 본다.** `last_success` 는 빈 응답에도 기록돼
+  2026-12-18 중단을 나흘 가까이 가렸다. 이 값은 `meta.latest_post` 에 따로 남아 글이 30일 뒤 모두 지워져도 유지된다.
+- 기본 6곳이 모두 실패하는 주기가 이어지면 대기를 10분 → 20분 → … → 최대 6시간으로 늘리고, 하나라도 응답하면
+  10분으로 돌아가 멈췄던 구간을 이어 받는다. 이어 받다가 또 끊겨도 `meta.resume:<서브레딧>` 부터 다시 시작한다.
 - 점수·댓글 수는 저장하지 않는다(아카이브에서 약 36시간 동안 1/0이라 부정확).
 - 리스크: Arctic Shift는 무료 개인 운영 서비스(SLA 없음)이고, 레딧의 2027-03 공개 API 종료 이후 수집이 끊길 수 있다.
 
@@ -29,8 +33,8 @@
 
 | Method | Path | 설명 |
 |---|---|---|
-| `GET` | `/healthz` | `{"status":"ok","collect","posts","last_success_age_s","last_attempt_age_s"}` |
-| `GET` | `/rpc/reddit-posts?ticker=GME&limit=15` | `{"ticker","posts":[{title,url,subreddit,ts}]}` (계약 불변) |
+| `GET` | `/healthz` | `{"status":"ok","collect","posts","latest_post_ts","last_success_age_s","last_attempt_age_s"}` |
+| `GET` | `/rpc/reddit-posts?ticker=GME&limit=15` | `{"ticker","posts":[{title,url,subreddit,ts}],"latest_post_ts"}` — `latest_post_ts` 는 지금까지 받은 가장 최근 글의 작성 시각(epoch 초, 없으면 null) |
 
 티커 매칭: 제목에서 대문자 독립 토큰 또는 `$티커`만 인정한다(`GMENTS`·소문자 `gme`는 제외).
 
