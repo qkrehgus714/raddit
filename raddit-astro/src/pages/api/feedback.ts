@@ -4,7 +4,7 @@ import { saveFeedback } from "@/lib/feedback";
 import { readJson, sameOrigin } from "@/lib/postJson";
 import { errMsg, jsonError } from "@/lib/respond";
 
-// 의견 받기 (#240). 쓰기만 있고 읽기는 없다 — 읽기는 서버에서 scripts/visit-stats.mjs 로.
+// 의견 받기 (#240). 쓰기만 있다 — 읽기는 로그인한 오너만 (/owner).
 export const POST: APIRoute = async (ctx) => {
   if (!sameOrigin(ctx.request.headers)) return jsonError("forbidden", 403);
   const body = await readJson(ctx.request, 8192);
