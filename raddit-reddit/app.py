@@ -7,7 +7,7 @@ raddit-reddit — 레딧 게시물 RPC 마이크로서비스.
 외부 호출이 RPC 경로에 없으므로 응답은 수 ms 이고, 수집이 실패해도 마지막 데이터를 준다.
 
 엔드포인트
-  GET /rpc/reddit-posts?ticker=GME&limit=15  → {"ticker","posts":[{title,url,subreddit,ts}]}
+  GET /rpc/reddit-posts?ticker=GME&limit=15  → {"ticker","posts":[{title,url,subreddit,ts}],"latest_post_ts"}
   GET /healthz                               → {"status":"ok", 수집 상태...}
 
 환경변수
@@ -108,6 +108,7 @@ def healthz() -> dict:
         "status": "ok",
         "collect": COLLECT,
         "posts": STORE.count(),
+        "latest_post_ts": STORE.latest_post(),
         "last_success_age_s": _age("last_success"),
         "last_attempt_age_s": _age("last_attempt"),
     }
@@ -125,4 +126,5 @@ def reddit_posts(
         STORE.want(t)  # 수집기가 이 종목의 전용 서브레딧(r/IonQ 등)을 찾아 함께 수집한다
     except sqlite3.Error:  # 기록 실패(디스크 부족 등)가 기존 게시물 조회를 막지 않게
         log.warning("티커 기록 실패: %s", t, exc_info=True)
-    return {"ticker": t, "posts": STORE.query(t, limit=limit, retention_days=RETENTION_DAYS)}
+    return {"ticker": t, "posts": STORE.query(t, limit=limit, retention_days=RETENTION_DAYS),
+            "latest_post_ts": STORE.latest_post()}

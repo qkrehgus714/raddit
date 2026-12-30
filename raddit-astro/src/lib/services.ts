@@ -5,6 +5,7 @@ import { TtlCache } from "./cache";
 import { analyze, computeOverlays } from "./indicators";
 import type { Point, Analysis, OverlayRow } from "./indicators";
 import * as up from "./upstream";
+import { postsHealth, type PostsHealth } from "./postsHealth";
 import { kstDateTime, kstTime } from "./tz";
 
 
@@ -149,6 +150,8 @@ export async function getDetail(ticker: string, rng: string): Promise<DetailPayl
 export interface PostsPayload {
   ticker: string;
   reddit: up.RedditPost[];
+  /** 레딧 글 수집이 언제까지 됐는지 — 못 받아왔으면 null */
+  reddit_health: PostsHealth | null;
   news: up.NewsItem[];
   reddit_error: string | null;
   news_error: string | null;
@@ -213,7 +216,8 @@ export async function getPosts(ticker: string): Promise<PostsPayload> {
       : null;
     return {
       ticker,
-      reddit: reddit.status === "fulfilled" ? reddit.value : [],
+      reddit: reddit.status === "fulfilled" ? reddit.value.posts : [],
+      reddit_health: reddit.status === "fulfilled" ? postsHealth(reddit.value.latest) : null,
       news: news.status === "fulfilled" ? filterNews(news.value, ticker, name) : [],
       reddit_error: reddit.status === "rejected" ? reason(reddit) : null,
       news_error: news.status === "rejected" ? reason(news) : null,

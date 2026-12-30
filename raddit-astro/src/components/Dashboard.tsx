@@ -21,6 +21,7 @@ import { flipCapture, flipPlay, roll, rollDir } from "../lib/motion";
 import { Sfx } from "../lib/sound";
 import { WORD_TICKERS } from "../lib/wordTickers";
 import { latestReddit } from "../lib/detailReddit";
+import { redditPanel, redditSearchUrl, type RedditPanel } from "../lib/redditPanel";
 import { gaugeDeg, gaugeValue, mentionTotals, rankMove, SORT_KEYS, sortRows, type SortKey } from "../lib/hype";
 
 // ── 상수 ──
@@ -314,6 +315,8 @@ export default function Dashboard(props: { lang: Lang }) {
   // 게시물
   const [redditPosts, setRedditPosts] = createSignal<{title:string;url:string|null;subreddit:string|null;ts:number|null}[]>([]);
   const [redditEmpty, setRedditEmpty] = createSignal("");
+  /** 게시물 칸 제목·안내 — 받기 전이나 실패면 null */
+  const [redditInfo, setRedditInfo] = createSignal<RedditPanel | null>(null);
   const [newsPosts, setNewsPosts] = createSignal<{title:string;publisher?:string;url?:string;ts?:number}[]>([]);
   const [newsEmpty, setNewsEmpty] = createSignal("");
   // SEC 펀더멘털(공시·재무)
@@ -1070,7 +1073,7 @@ export default function Dashboard(props: { lang: Lang }) {
 
   // ── 게시물/뉴스 ──
   async function loadPosts(ticker: string) {
-    setRedditPosts([]); setRedditEmpty(t("common.loading"));
+    setRedditPosts([]); setRedditEmpty(t("common.loading")); setRedditInfo(null);
     setNewsPosts([]); setNewsEmpty(t("common.loading"));
     setStSent(null); setStEmpty(""); setStEnabled(false);
     try {
@@ -1079,7 +1082,9 @@ export default function Dashboard(props: { lang: Lang }) {
       if (dlgTicker() !== ticker) return;
       if (!res.ok) throw new Error(errText(lang, data.error, res.status));
       setRedditPosts(data.reddit || []);
-      setRedditEmpty(data.reddit_error ? t("posts.redditFailed") : t("posts.redditNone"));
+      const info = data.reddit_error ? null : redditPanel(lang, data.reddit_health);
+      setRedditInfo(info);
+      setRedditEmpty(info ? info.empty : t("posts.redditFailed"));
       setNewsPosts(data.news || []);
       setNewsEmpty(data.news_error ? t("posts.newsFailed") : t("posts.newsNone"));
       setStSent(data.stocktwits || null);
@@ -1973,7 +1978,8 @@ export default function Dashboard(props: { lang: Lang }) {
               </div>
             </Show>
             <div class="dsec">
-              <h3>{t("posts.reddit")}</h3>
+              <h3>{redditInfo()?.title ?? t("posts.redditPlain")} <Show when={redditInfo()?.note}><span class="dlg-note">{redditInfo()!.note}</span></Show></h3>
+              <Show when={redditInfo()?.notice}><p class="dlg-status">{redditInfo()!.notice}</p></Show>
               <ul class="post-list">
                 <Show when={redditPosts().length} fallback={<li class="post-empty">{redditEmpty()}</li>}>
                   <For each={redditPosts()}>{(p) => (
@@ -1983,6 +1989,7 @@ export default function Dashboard(props: { lang: Lang }) {
                     </li>
                   )}</For>
                 </Show>
+                <li><a href={redditSearchUrl(dlgTicker())} target="_blank" rel="noopener noreferrer">{t("posts.openReddit", { tk: dlgTicker().replace(/-USD$/, "") })}</a></li>
               </ul>
             </div>
             <div class="dsec">
