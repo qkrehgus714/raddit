@@ -591,6 +591,27 @@ const description = translate(lang, "page.description");
   footer h3 { font: 800 15px var(--f); color: var(--ink); margin: 0 0 8px; }
   footer ul { margin: 0 0 12px; padding-left: 18px; display: grid; gap: 4px; }
 
+  footer .privacy { margin: 8px 0 0; font-size: 12.5px; }
+
+  /* ── 의견 버튼 ── */
+  .fb-btn { position: fixed; right: 16px; bottom: 16px; z-index: 30; background: var(--card); }
+  .fb-panel { position: fixed; right: 16px; bottom: 16px; z-index: 45; width: min(340px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto;
+    background: var(--card); border: 2px solid var(--bd); border-radius: var(--r); box-shadow: var(--sh); padding: 14px 16px 16px; display: grid; gap: 10px; }
+  .fb-hd { display: flex; align-items: center; justify-content: space-between; }
+  .fb-hd h2 { font: 800 18px var(--f); margin: 0; }
+  .fb-kinds { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+  .fb-kinds button { border-radius: 99px; padding: 5px 11px; font: 800 13px var(--f); }
+  .fb-kinds button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+  .fb-panel label { display: grid; gap: 4px; font: 500 12px var(--mono); color: var(--ink-2); }
+  .fb-panel textarea, .fb-panel input { width: 100%; font: 500 16px/1.4 var(--f); color: var(--ink); background: var(--bg); border: 2px solid var(--bd); border-radius: 12px; padding: 8px 10px; }
+  .fb-panel textarea { min-height: 84px; resize: vertical; }
+  .fb-panel textarea:focus-visible { outline: 3px solid var(--pur); outline-offset: 2px; }
+  .fb-note { margin: 0; font-size: 12px; color: var(--ink-2); }
+  .fb-err { margin: 0; font-size: 13px; font-weight: 600; color: var(--err); }
+  .fb-ft { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .fb-ft .cnt { font: 500 12px var(--mono); color: var(--ink-3); }
+  .fb-hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+
   /* ── 반응형 ── */
   /* 머리: 1081~1240px 에서 계기판이 부제·세션 배지를 덮었다(점검 B4, EN 이 더 심함) — 계기판을 둘째 줄로 내리는 폭을 올린다 */
   @media (max-width: 1240px) {
@@ -612,7 +633,7 @@ const description = translate(lang, "page.description");
     .smap-det { grid-template-columns: minmax(0, 1fr); }
   }
   @media (max-width: 640px) {
-    .wrap { padding: 14px 16px 40px; }
+    .wrap { padding: 14px 16px 68px; } /* 아래 여백: 의견 버튼이 마지막 줄을 덮지 않게 */
     .logo { font-size: 24px; } .flame { width: 32px; height: 32px; }
     .hd { grid-template-columns: minmax(0, 1fr); gap: 12px; }
     .ctl { justify-content: flex-start; }

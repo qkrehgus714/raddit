@@ -454,6 +454,28 @@ const ko = {
   "toast.title": "하이프 급증",
   "toast.note": "평소 언급의 ×3 구역 진입 · 예측 아님",
   "footer.hype": "하이프 ≠ 예측",
+
+  // ── 의견 버튼 (#240) ──
+  "footer.privacy": "개인정보: 방문 통계는 쿠키나 외부 분석 서비스 없이 이 서버에서만 셉니다. IP 주소는 저장하지 않고 매일 바뀌는 익명 값으로만 구분합니다. 의견과 함께 남긴 이메일은 답장에만 씁니다.",
+  "fb.open": "의견",
+  "fb.title": "의견 보내기",
+  "fb.kind": "종류",
+  "fb.kind.useful": "쓸모있음",
+  "fb.kind.confusing": "헷갈림",
+  "fb.kind.bug": "버그",
+  "fb.kind.feature": "기능 요청",
+  "fb.message": "내용",
+  "fb.placeholder": "한 줄이면 충분합니다",
+  "fb.email": "이메일 (선택)",
+  "fb.emailNote": "답장을 원할 때만 적어 주세요. 보고 있던 화면 이름이 함께 전달되고, IP 주소는 저장하지 않습니다.",
+  "fb.send": "보내기",
+  "fb.sending": "보내는 중…",
+  "fb.thanks": "잘 받았습니다. 고맙습니다!",
+  "fb.errKind": "종류를 하나 골라 주세요.",
+  "fb.errMessage": "내용을 두 글자 이상 적어 주세요.",
+  "fb.errEmail": "이메일 형식을 확인해 주세요.",
+  "fb.errMany": "짧은 시간에 여러 번 보냈습니다. 잠시 뒤 다시 보내 주세요.",
+  "fb.errSend": "보내지 못했습니다. 적은 내용은 그대로 있으니 다시 눌러 주세요.",
 } as const satisfies Record<string, string>;
 
 export type MsgKey = keyof typeof ko;
@@ -877,6 +899,27 @@ const en: Record<MsgKey, string> = {
   "toast.title": "HYPE SURGE",
   "toast.note": "Entered the ×3 usual-mentions zone · not a forecast",
   "footer.hype": "Hype ≠ forecast",
+
+  "footer.privacy": "Privacy: visit stats are counted on this server only, with no cookies or outside analytics. We never store your IP address, just an anonymous value that changes daily. If you leave an email with feedback, it is used only to reply.",
+  "fb.open": "Feedback",
+  "fb.title": "Send feedback",
+  "fb.kind": "Type",
+  "fb.kind.useful": "Useful",
+  "fb.kind.confusing": "Confusing",
+  "fb.kind.bug": "Bug",
+  "fb.kind.feature": "Feature request",
+  "fb.message": "Message",
+  "fb.placeholder": "One line is enough",
+  "fb.email": "Email (optional)",
+  "fb.emailNote": "Only if you want a reply. We also get the name of the screen you were on, but never store your IP address.",
+  "fb.send": "Send",
+  "fb.sending": "Sending…",
+  "fb.thanks": "Got it. Thank you!",
+  "fb.errKind": "Please pick a type.",
+  "fb.errMessage": "Please write at least two characters.",
+  "fb.errEmail": "Please check the email address.",
+  "fb.errMany": "Too many messages in a short time. Please try again a little later.",
+  "fb.errSend": "Could not send. Your text is still here, so please try again.",
 };
 
 export const MESSAGES: Record<Lang, Record<MsgKey, string>> = { ko, en };

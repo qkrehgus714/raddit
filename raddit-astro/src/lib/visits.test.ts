@@ -4,7 +4,9 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { closeDb, getDb } from "./db";
-import { clientIp, isBot, refHost, trackVisit, utmSource, type VisitInput } from "./visits";
+import { DatabaseSync } from "node:sqlite";
+import { saveFeedback } from "./feedback";
+import { clientIp, deviceOf, ipBlock, isBot, refHost, resetEventLimit, trackEvent, trackVisit, utmSource, type VisitInput } from "./visits";
 
 /**
  * 방문 집계 (#item59) — 쿠키·외부 서비스·개인정보 없이 자체 DB 에 센다.
@@ -134,6 +136,78 @@ describe("trackVisit", () => {
   });
 });
 
+describe("언어·기기·자기 사이트 리퍼러 (#240)", () => {
+  it.each([
+    [CHROME, "desktop"],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1", "mobile"],
+    ["Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/131.0 Mobile Safari/537.36", "mobile"],
+    ["Mozilla/5.0 (Linux; Android 15; SM-X910) Chrome/131.0 Safari/537.36", "tablet"],
+    ["Mozilla/5.0 (iPad; CPU OS 16_0 like Mac OS X) Mobile/15E148", "tablet"],
+  ])("%s → %s", (ua, want) => { expect(deviceOf(ua)).toBe(want); });
+
+  it("화면 언어와 기기를 남긴다", () => {
+    trackVisit(getDb()!, { ...input(), lang: "ko" }, NOW);
+    expect(rows()[0]).toMatchObject({ lang: "ko", device: "desktop" });
+  });
+
+  it("프록시 뒤라 url 이 localhost 여도 Host 헤더로 자기 사이트를 알아본다", () => {
+    const o = { url: "http://localhost:4322/", headers: { host: "raddit.example" } };
+    trackVisit(getDb()!, input({ ...o, referer: "https://raddit.example/?lang=en" }), NOW);
+    trackVisit(getDb()!, input({ ...o, referer: "https://www.reddit.com/" }), NOW);
+    expect(rows().map(r => r.ref_host)).toEqual([null, "www.reddit.com"]);
+  });
+
+  it("칼럼이 없던 기존 DB 에도 붙는다 — 예전 행은 그대로", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "raddit-mig-")), "r.db");
+    const old = new DatabaseSync(path);
+    old.exec("CREATE TABLE page_view (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, day TEXT NOT NULL, path TEXT NOT NULL, ref_host TEXT, utm_source TEXT, visitor TEXT NOT NULL)");
+    old.exec("INSERT INTO page_view (ts, day, path, visitor) VALUES (1, '2026-12-01', '/', 'x')");
+    old.close();
+    process.env.RADDIT_DB_PATH = path;
+    closeDb();
+    expect(trackVisit(getDb()!, input(), NOW)).toBe(true);
+    expect(rows().map(r => r.device)).toEqual([null, "desktop"]);
+  });
+});
+
+describe("ipBlock", () => {
+  it.each([
+    ["203.0.113.7", "203.0.113.7"],
+    ["::ffff:203.0.113.7", "::ffff:203.0.113.7"],
+    ["2001:db8:1:2:aaaa::1", "2001:db8:1:2"],
+    ["2001:0db8:1:2:bbbb:0:0:9", "2001:db8:1:2"],
+    ["2001:db8::1", "2001:db8:0:0"],
+  ])("%s → %s", (ip, want) => { expect(ipBlock(ip)).toBe(want); });
+});
+
+describe("trackEvent", () => {
+  beforeEach(() => resetEventLimit());
+  const ev = (name: unknown, value: unknown, o: Parameters<typeof input>[0] = {}, now = NOW) =>
+    trackEvent(getDb()!, { name, value, headers: input(o).headers, clientAddress: "127.0.0.1" }, now);
+  const events = () => getDb()!.prepare("SELECT name, value, visitor FROM ui_event ORDER BY id").all() as Array<Record<string, unknown>>;
+
+  it("아는 동작만 남긴다 — 방문자 해시는 조회와 같다", () => {
+    expect(ev("ticker_open", "BRK.B")).toBe(true);
+    expect(ev("tab", "signals")).toBe(true);
+    expect(ev("range", "week")).toBe(true);
+    expect(ev("share", "NVDA")).toBe(true);
+    trackVisit(getDb()!, input(), NOW);
+    expect(events()[0]!.visitor).toBe(rows()[0]!.visitor);
+    expect(events()).toHaveLength(4);
+  });
+  it.each([["login", "x"], ["toString", "x"], ["tab", "evil"], ["ticker_open", "<script>"], ["range", ""], [1, 2], ["tab", null]])("%s=%s 는 버린다", (n, v) => {
+    expect(ev(n, v)).toBe(false);
+    expect(events()).toHaveLength(0);
+  });
+  it("봇은 세지 않는다", () => { expect(ev("tab", "rank", { ua: "Googlebot/2.1" })).toBe(false); });
+  it("한 사람 1분 60건까지, 다음 1분엔 다시 센다", () => {
+    for (let i = 0; i < 60; i++) expect(ev("tab", "rank")).toBe(true);
+    expect(ev("tab", "rank", { ua: `${CHROME} x` })).toBe(false);
+    expect(ev("tab", "rank", { ip: "198.51.100.9" })).toBe(true);
+    expect(ev("tab", "rank", {}, NOW + 60)).toBe(true);
+  });
+});
+
 describe("scripts/visit-stats.mjs", () => {
   const script = resolve(__dirname, "../../../scripts/visit-stats.mjs");
 
@@ -145,7 +219,11 @@ describe("scripts/visit-stats.mjs", () => {
     const now = Math.floor(Date.now() / 1000);
     trackVisit(db, input({ url: "https://raddit.example/?utm_source=reddit_sideproject", referer: "https://www.reddit.com/r/SideProject/" }), now);
     trackVisit(db, input({ url: "https://raddit.example/" }), now + 1);
-    trackVisit(db, input({ ip: "198.51.100.9", url: "https://raddit.example/?utm_source=hn", referer: "https://news.ycombinator.com/" }), now + 2);
+    trackVisit(db, { ...input({ ip: "198.51.100.9", url: "https://raddit.example/?utm_source=hn", referer: "https://news.ycombinator.com/" }), lang: "en" }, now + 2);
+    resetEventLimit();
+    for (const [name, value] of [["ticker_open", "NVDA"], ["ticker_open", "NVDA"], ["ticker_open", "SNDL"], ["tab", "signals"]])
+      trackEvent(db, { name, value, headers: input().headers, clientAddress: "" }, now);
+    saveFeedback(db, { kind: "confusing", message: "what is ×3?", email: "a@b.co", screen: "signals", lang: "en" }, { headers: input().headers, clientAddress: "" }, now);
     closeDb();
     return path;
   }
@@ -170,5 +248,25 @@ describe("scripts/visit-stats.mjs", () => {
     const out = JSON.parse(execFileSync(process.execPath, [script, seeded(), "--json"], { encoding: "utf8" }));
     expect(out.daily[0]).toMatchObject({ views: 3, visitors: 2 });
     expect(out.utm.map((u: { source: string }) => u.source).sort()).toEqual(["(none)", "hn", "reddit_sideproject"]);
+  });
+
+  it("언어·기기·많이 연 종목·동작·최근 의견을 보인다 (#240)", () => {
+    const path = seeded();
+    const out = JSON.parse(execFileSync(process.execPath, [script, path, "--json"], { encoding: "utf8" }));
+    expect(out.langs).toEqual(expect.arrayContaining([{ lang: "en", views: 1, visitors: 1 }]));
+    expect(out.devices).toEqual([{ device: "desktop", views: 3, visitors: 2 }]);
+    expect(out.tickers[0]).toEqual({ ticker: "NVDA", views: 2, visitors: 1 });
+    expect(out.actions).toEqual(expect.arrayContaining([{ action: "tab signals", views: 1, visitors: 1 }]));
+    expect(out.feedback[0]).toMatchObject({ kind: "confusing", message: "what is ×3?", email: "a@b.co" });
+    expect(execFileSync(process.execPath, [script, path], { encoding: "utf8" })).toContain("what is ×3?");
+  });
+
+  it("아직 새 표·칼럼이 없는 DB(배포 전 운영)도 읽는다", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "raddit-old-")), "r.db");
+    const old = new DatabaseSync(path);
+    old.exec("CREATE TABLE page_view (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, day TEXT NOT NULL, path TEXT NOT NULL, ref_host TEXT, utm_source TEXT, visitor TEXT NOT NULL)");
+    old.close();
+    const out = JSON.parse(execFileSync(process.execPath, [script, path, "--json"], { encoding: "utf8" }));
+    expect(out).toMatchObject({ langs: [], tickers: [], feedback: [] });
   });
 });

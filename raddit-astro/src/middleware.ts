@@ -27,6 +27,7 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
     status: res.status,
     contentType: res.headers.get("content-type"),
     clientAddress,
+    lang: res.headers.get("content-language"),
   });
   return res;
 });

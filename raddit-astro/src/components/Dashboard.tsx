@@ -11,6 +11,8 @@ import { filterSummary, scopeText } from "../lib/filterSummary";
 import { extSessionLabel, fmtPrice, fmtVol, sessionTag, stageName, type PriceSession } from "../lib/format";
 import { analysisText, errText, fmtInt, intlLocale, makeT, periodLabel, themeLabel, timeAgo as timeAgoL, type Lang, type MsgKey, type T } from "../lib/i18n";
 import LangToggle from "./LangToggle";
+import Feedback from "./Feedback";
+import { track } from "../lib/track";
 import SignalMap, { kstLabel, type MapPick, type MapSigInfo } from "./SignalMap";
 import { flipCapture, flipPlay, roll, rollDir } from "../lib/motion";
 import { Sfx } from "../lib/sound";
@@ -129,7 +131,7 @@ export default function Dashboard(props: { lang: Lang }) {
   const activeTab = (): Tab => (detailOn() ? "detail" : viewMode() === "signals" ? "signals" : "rank");
   let lastRankMode: "list" | "grid" = "list";
   const goTab = (tab: Tab) => {
-    if (tab !== activeTab()) sfx?.play("click");
+    if (tab !== activeTab()) { sfx?.play("click"); track("tab", tab); }
     if (tab === "detail") { if (dlgOpen()) setDetailOn(true); return; }
     setDetailOn(false);
     if (tab === "signals") switchView("signals");
@@ -917,6 +919,7 @@ export default function Dashboard(props: { lang: Lang }) {
   function openDetail(ticker: string, fallbackName?: string, ctx?: DetailCtx, range = "day", autoRange = false) {
     const d = rows().find(r => r.ticker === ticker) || null;
     redditFallbackTicker = null;
+    track("ticker_open", ticker);
     setDlgTicker(ticker); setDlgRange(range);
     autoRangeTicker = autoRange ? ticker : null;
     setDlgName((d && d.name) || fallbackName || "");
@@ -965,6 +968,14 @@ export default function Dashboard(props: { lang: Lang }) {
     hideTip();
     setDlgOpen(false);
     setDetailOn(false);
+  }
+
+  /** 사람이 누른 차트 기간 — 자동 보정과 구분해 이때만 센다 */
+  function pickRange(range: string) {
+    if (range !== dlgRange()) track("range", range);
+    autoRangeTicker = null;
+    setDlgRange(range);
+    loadDetail();
   }
 
   async function loadDetail() {
@@ -1549,8 +1560,8 @@ export default function Dashboard(props: { lang: Lang }) {
             </div>
             <button type="button" class="btn refresh" id="btn-refresh" disabled={loading()} onClick={() => { sfx?.play("click"); load(); }}>{t("ctl.refresh")}</button>
             <div class="seg" role="group" aria-label={t("ctl.viewMode")}>
-              <button type="button" aria-pressed={viewMode() === "list"} onClick={() => { sfx?.play("click"); switchView("list"); }}>{t("ctl.list")}</button>
-              <button type="button" aria-pressed={viewMode() === "grid"} onClick={() => { sfx?.play("click"); switchView("grid"); }}>{t("ctl.grid")}</button>
+              <button type="button" aria-pressed={viewMode() === "list"} onClick={() => { sfx?.play("click"); if (viewMode() !== "list") track("tab", "list"); switchView("list"); }}>{t("ctl.list")}</button>
+              <button type="button" aria-pressed={viewMode() === "grid"} onClick={() => { sfx?.play("click"); if (viewMode() !== "grid") track("tab", "grid"); switchView("grid"); }}>{t("ctl.grid")}</button>
             </div>
             <span class="status" classList={{ error: statusError() }} role="status">{status()}</span>
           </div>
@@ -1772,7 +1783,7 @@ export default function Dashboard(props: { lang: Lang }) {
                 <span class="sp" />
                 <div class="rng" role="group">
                   <For each={RANGES}>{(v) => (
-                    <button type="button" class={dlgRange() === v ? "active" : ""} aria-pressed={dlgRange() === v} onClick={() => { autoRangeTicker = null; setDlgRange(v); loadDetail(); }}>{t(`range.${v}`)}</button>
+                    <button type="button" class={dlgRange() === v ? "active" : ""} aria-pressed={dlgRange() === v} onClick={() => pickRange(v)}>{t(`range.${v}`)}</button>
                   )}</For>
                 </div>
                 <button type="button" class={"div-toggle" + (showDiv() ? " active" : "")} aria-pressed={showDiv()} onClick={() => { setShowDiv((v) => !v); if (lastChartData) drawChart(lastChartData); }}>{t("chart.divergence")}</button>
@@ -1795,7 +1806,7 @@ export default function Dashboard(props: { lang: Lang }) {
                     <span class="men-key"><i class="sw e"></i>{t("chart.legendE")}</span>
                   </Show>
                   <Show when={mentionNote()}><span class="men-note" title={mentionTip() || undefined}>{mentionNote()}
-                    <Show when={menSwitch()}>{" "}<button type="button" class="men-switch" onClick={() => { autoRangeTicker = null; setDlgRange("min"); loadDetail(); }}>{t("chart.to5m")}</button></Show>
+                    <Show when={menSwitch()}>{" "}<button type="button" class="men-switch" onClick={() => pickRange("min")}>{t("chart.to5m")}</button></Show>
                   </span></Show>
                 </div>
               </Show>
@@ -1984,8 +1995,11 @@ export default function Dashboard(props: { lang: Lang }) {
             <li>{t("footer.li2")}</li>
           </ul>
           <p class="disclaimer"><b class="hypeb">{t("footer.hype")}</b> {t("footer.disclaimer")}</p>
+          <p class="privacy">{t("footer.privacy")}</p>
         </footer>
       </main>
+
+      <Feedback lang={lang} screen={() => (detailOn() ? `detail:${dlgTicker()}` : viewMode())} />
 
       {/* Changelog 오버레이 */}
       <div class="cl-overlay" classList={{ open: clOpen() }} onClick={(e) => { if (e.target === e.currentTarget) closeChangelog(); }}>
