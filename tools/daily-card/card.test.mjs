@@ -66,3 +66,25 @@ test("HTML: 외부에서 온 이름을 이스케이프한다", () => {
   const html = buildHtml([item("AAA", { name: "<script>x</script>" })], [{ t: now - H, m: 5, b: 1 }, { t: now, m: 6, b: 1 }], { at: now * 1000, days: 7, host: "x.y" });
   assert.doesNotMatch(html, /<script>/);
 });
+
+test("차트 라벨: 언급이 평소보다 낮으면 평소 라벨은 언급 숫자 위에 온다", () => {
+  const now = 1000 * H;
+  const html = buildHtml([item("AAA", { mentions: 8, baseline: 31 })],
+    [{ t: now - H, m: 140, b: 30 }, { t: now, m: 8, b: 31 }], { at: now * 1000, days: 7, host: "x.y" });
+  const m = Number(html.match(/class="end"[^>]* y="([\d.]+)"/)[1]);
+  const b = Number(html.match(/y="([\d.]+)">usual<\/text>/)[1]);
+  assert.ok(b < m, `usual ${b}, mentions ${m}`);
+});
+
+test("경계: 점이 없거나 하나뿐이거나 모두 0 이어도 NaN 이 없다", () => {
+  const now = 1000 * H;
+  for (const pts of [[], [{ t: now, m: 0, b: 0 }], [{ t: now, m: null, b: null }]]) {
+    const html = buildHtml([item("AAA")], pts, { at: now * 1000, days: 7, host: "x.y" });
+    assert.doesNotMatch(html, /NaN|undefined|Infinity/);
+  }
+});
+
+test("경계: 언급 20건·$5 는 포함, 바로 아래는 제외", () => {
+  const got = pickItems([item("IN", { mentions: 20, price: 5 }), item("LOW", { mentions: 19 }), item("CHP", { price: 4.99 })]);
+  assert.deepEqual(got.map(i => i.ticker), ["IN"]);
+});

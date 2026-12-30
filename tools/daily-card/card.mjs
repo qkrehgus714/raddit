@@ -113,7 +113,8 @@ function chartSvg(points, untilSec, days, W, H, label) {
   let end = "";
   if (last) {
     const ym = y(last.m);
-    const yb = last.b == null ? null : Math.max(y(last.b), ym + 26);
+    // 두 라벨이 겹치지 않게 26px 띄우되, 평소가 더 높으면 위쪽에 둔다
+    const yb = last.b == null ? null : last.b > last.m ? Math.min(y(last.b), ym - 26) : Math.max(y(last.b), ym + 26);
     end = `<circle class="dot" cx="${x(last.t)}" cy="${ym}" r="5"/><text class="end" x="${x(last.t) + 11}" y="${ym + 7}">${num(last.m)}</text>`
       + (yb == null ? "" : `<text class="ax" x="${x(last.t) + 11}" y="${yb + 4}">${esc(label)}</text>`);
   }
