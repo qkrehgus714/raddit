@@ -7,8 +7,12 @@ export interface SourceNote { text: string; /** 출처 링크 — Tradestie 는 
 
 export function sourceNote(lang: Lang, s: MentionSourceInfo | null | undefined): SourceNote | null {
   if (!s) return null;
-  if (s.id === "tradestie") return { text: translate(lang, "src.tradestie"), href: "https://tradestie.com/" };
+  const at = (ts: number) => ({ t: `${monthDay(ts, lang)} ${timeLabel(ts, lang).hm}`, tz: tzLabel(lang) });
+  if (s.id === "tradestie") {
+    const when = s.updated == null ? "" : " " + translate(lang, "src.updated", at(s.updated));
+    return { text: translate(lang, "src.tradestie") + when, href: "https://tradestie.com/" };
+  }
   if (!s.reason) return null;
   if (s.since == null) return { text: translate(lang, "src.stoppedUnknown"), href: null };
-  return { text: translate(lang, "src.stopped", { t: `${monthDay(s.since, lang)} ${timeLabel(s.since, lang).hm}`, tz: tzLabel(lang) }), href: null };
+  return { text: translate(lang, "src.stopped", at(s.since)), href: null };
 }

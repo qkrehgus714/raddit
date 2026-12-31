@@ -25,14 +25,18 @@ export interface MentionSourceInfo {
   reason: "error" | "empty" | "frozen" | null;
   /** 값이 굳기 시작한 시각(epoch sec). frozen 일 때만 */
   since: number | null;
+  /** 다음 출처의 값이 마지막으로 바뀐 것을 본 시각(epoch sec). 바뀌는 것을 아직 못 봤으면 null */
+  updated: number | null;
 }
-export const APEWISDOM_OK: MentionSourceInfo = { id: "apewisdom", reason: null, since: null };
+export const APEWISDOM_OK: MentionSourceInfo = { id: "apewisdom", reason: null, since: null, updated: null };
 
 /**
  * 전체 목록이 이만큼 똑같으면 굳은 것으로 본다. 정상일 때는 매시간 바뀐다 —
  * 12-04~12-30 정시 스냅샷 504개에서 상위 50이 직전과 같은 적이 한 번도 없었다.
  */
 export const FROZEN_SEC = 3 * 3600;
+/** 다음 출처도 이만큼 그대로면 쓰지 않는다. 밤에는 몇 시간씩 멈춰 있고, 주말에도 하루 한 번은 바뀐다 */
+const ALT_STOPPED_SEC = 24 * 3600;
 /** Tradestie 가 대신할 수 있는 필터. r/wallstreetbets 만 세므로 다른 서브레딧·코인은 못 한다 */
 const ALT_FILTERS = new Set(["all-stocks", "wallstreetbets"]);
 const BASELINE_WEEKDAYS = 7;
@@ -53,10 +57,10 @@ export function parseTradestie(raw: unknown): MentionItem[] {
     if (typeof t !== "string" || !/^[A-Z][A-Z0-9.-]{0,9}$/.test(t) || !Number.isInteger(n) || n <= 0) continue;
     if (!seen.has(t)) seen.set(t, n);
   }
-  return [...seen].sort((a, b) => b[1] - a[1]).map(([ticker, mentions], i) => ({ rank: i + 1, ticker, mentions, upvotes: null }));
+  return [...seen].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([ticker, mentions], i) => ({ rank: i + 1, ticker, mentions, upvotes: null }));
 }
 
-/** 원천이 15분마다 바뀐다 — 10분 캐시면 충분하다 */
+/** 문서는 15분마다라지만 실측(2026-12-30)은 몇 시간에 한 번 바뀌었다 — 10분 캐시면 충분하다 */
 let todayCache = new TtlCache<MentionItem[]>(600_000, 0, 1, 0);
 /** 끝난 날은 바뀌지 않으므로 받은 날은 다시 받지 않는다 */
 const dayCache = new Map<string, MentionItem[]>();
@@ -80,8 +84,8 @@ async function fetchDay(day: string): Promise<MentionItem[]> {
 }
 
 /**
- * 오늘보다 앞선 평일, 최근 순. 오늘은 미국 동부 날짜로 본다 — 원천의 하루 경계가 UTC 인지
- * 동부인지 문서에 없어, 어느 쪽이든 이미 끝난 날만 쓴다.
+ * 오늘보다 앞선 평일, 최근 순. 오늘은 미국 동부 날짜로 본다 — 원천도 UTC 자정이 지난
+ * 뒤까지 전날에 더한다(실측 2026-12-31 00:37 UTC).
  */
 export function priorWeekdays(nowMs: number, n: number): string[] {
   const out: string[] = [];
@@ -126,8 +130,12 @@ export interface ResolvedMentions { items: MentionItem[]; source: MentionSourceI
 /** 전체 목록(all-stocks)의 마지막 모습과 그 모습을 처음 본 시각 */
 let seen: { sig: string; at: number; last: number } | null = null;
 
+/** 다음 출처의 마지막 모습. at 은 처음 본 시각, changed 는 바뀌는 순간을 봤는지 */
+let altSeen: { sig: string; at: number; last: number; changed: boolean } | null = null;
+
 /** 테스트 전용 */
 export function _resetMentionSource(): void {
+  altSeen = null;
   seen = null;
   dayCache.clear();
   todayCache = new TtlCache<MentionItem[]>(600_000, 0, 1, 0);
@@ -163,13 +171,19 @@ export async function resolveMentions(
     try {
       const alt = await d.alternate();
       // 공유 캐시라 호출자마다 복사본을 준다 (up.fetchMentions 와 같은 약속)
-      if (alt.length) return { items: alt.map(i => ({ ...i })), source: { id: "tradestie", reason, since } };
+      const sig = alt.map(i => `${i.ticker}:${i.mentions}`).join();
+      // 두 시간 넘게 안 봤으면 그 사이 언제 바뀌었는지 알 수 없다
+      if (altSeen?.sig !== sig) altSeen = { sig, at: nowSec, last: nowSec, changed: altSeen != null && nowSec - altSeen.last <= 7200 };
+      altSeen.last = nowSec;
+      if (alt.length && nowSec - altSeen.at < ALT_STOPPED_SEC) {
+        return { items: alt.map(i => ({ ...i })), source: { id: "tradestie", reason, since, updated: altSeen.changed ? altSeen.at : null } };
+      }
     } catch (e) {
       console.warn("[mentions] Tradestie 도 실패:", e instanceof Error ? e.message : e);
     }
   }
   if (!items) throw error;
-  return { items, source: { id: "apewisdom", reason, since } };
+  return { items, source: { id: "apewisdom", reason, since, updated: null } };
 }
 
 // ── 따로 쌓기 (mention_alt_snap) ──

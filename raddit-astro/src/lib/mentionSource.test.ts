@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb } from "./db";
 import {
-  _resetMentionSource, collectAlt, fallbackEnabled, parseTradestie, priorWeekdays, resolveMentions,
+  _resetMentionSource, APEWISDOM_OK, collectAlt, fallbackEnabled, parseTradestie, priorWeekdays, resolveMentions,
   tradestieBaseline, FROZEN_SEC, type SourceDeps,
 } from "./mentionSource";
 import type { MentionItem } from "./upstream";
@@ -38,6 +38,11 @@ describe("parseTradestie", () => {
     ]);
     expect(out.map(i => i.ticker)).toEqual(["SPY"]);
   });
+  it("언급 수가 같으면 티커순 — 원천이 응답마다 순서를 섞어도 순위가 흔들리지 않는다", () => {
+    const a = parseTradestie([{ ticker: "MU", no_of_comments: 3 }, { ticker: "DJT", no_of_comments: 3 }]);
+    const b = parseTradestie([{ ticker: "DJT", no_of_comments: 3 }, { ticker: "MU", no_of_comments: 3 }]);
+    expect(a).toEqual(b);
+  });
   it("배열이 아니면 던진다", () => expect(() => parseTradestie({ error: "x" })).toThrow());
 });
 
@@ -50,7 +55,7 @@ describe("resolveMentions", () => {
   it("정상이면 ApeWisdom 을 쓰고 다른 출처를 부르지 않는다", async () => {
     const alternate = vi.fn(async () => alt());
     const r = await resolveMentions("all-stocks", "stocks", deps({ alternate }));
-    expect(r.source).toEqual({ id: "apewisdom", reason: null, since: null });
+    expect(r.source).toEqual(APEWISDOM_OK);
     expect(alternate).not.toHaveBeenCalled();
   });
   it("실패하면 다음 출처로 넘어가고 이유를 밝힌다", async () => {
@@ -67,9 +72,9 @@ describe("resolveMentions", () => {
     expect(first.source.id).toBe("apewisdom");
     expect((await resolveMentions("all-stocks", "stocks", deps({ nowMs: T0 + FROZEN_SEC * 1000 - 1000 }))).source.id).toBe("apewisdom");
     const r = await resolveMentions("all-stocks", "stocks", deps({ nowMs: T0 + FROZEN_SEC * 1000 }));
-    expect(r.source).toEqual({ id: "tradestie", reason: "frozen", since: T0 / 1000 });
+    expect(r.source).toMatchObject({ id: "tradestie", reason: "frozen", since: T0 / 1000 });
     const back = await resolveMentions("all-stocks", "stocks", deps({ nowMs: T0 + 4 * HOUR, primary: async () => ape(101) }));
-    expect(back.source).toEqual({ id: "apewisdom", reason: null, since: null });
+    expect(back.source).toEqual(APEWISDOM_OK);
   });
   it("다음 출처가 다루지 않는 서브레딧·코인에는 다른 출처 값을 끼워 넣지 않는다", async () => {
     await expect(resolveMentions("pennystocks", "stocks", deps({ primary: down }))).rejects.toThrow("ape down");
@@ -88,6 +93,27 @@ describe("resolveMentions", () => {
     await resolveMentions("all-stocks", "stocks", deps());
     const r = await resolveMentions("all-stocks", "stocks", deps({ alternate, nowMs: T0 + 5 * HOUR }));
     expect(r.source).toMatchObject({ id: "apewisdom", reason: "frozen" });
+  });
+});
+
+describe("다음 출처의 값이 언제 것인지", () => {
+  const at = (h: number, items: MentionItem[]) => resolveMentions("all-stocks", "stocks", deps({ primary: down, alternate: async () => items, nowMs: T0 + h * HOUR }));
+  const more = (): MentionItem[] => [{ rank: 1, ticker: "SPY", mentions: 12, upvotes: null }];
+  it("바뀌는 것을 본 적이 없으면 모른다고 두고, 본 뒤에는 그 시각을 준다", async () => {
+    expect((await at(0, alt())).source.updated).toBeNull();
+    expect((await at(1, alt())).source.updated).toBeNull();
+    expect((await at(2, more())).source.updated).toBe(T0 / 1000 + 2 * 3600);
+    expect((await at(5, more())).source.updated).toBe(T0 / 1000 + 2 * 3600);
+  });
+  it("한동안 안 보다가 달라진 값을 만나면 언제 바뀌었는지 모른다", async () => {
+    await at(0, alt());
+    expect((await at(9, more())).source.updated).toBeNull();
+  });
+  it("하루 내내 그대로면 이 출처도 멈춘 것으로 보고 쓰지 않는다", async () => {
+    await at(0, alt());
+    expect((await at(23, alt())).source.id).toBe("tradestie");
+    await expect(at(24, alt())).rejects.toThrow("ape down");
+    expect((await at(25, more())).source.id).toBe("tradestie");
   });
 });
 

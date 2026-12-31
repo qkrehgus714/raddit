@@ -332,7 +332,7 @@ describe("refreshLive — 장외 시간 실시간 점(언급만)", () => {
 });
 
 describe("다른 출처(Tradestie)로 계산할 때", () => {
-  const ALT = { id: "tradestie" as const, reason: "error" as const, since: null };
+  const ALT = { id: "tradestie" as const, reason: "error" as const, since: null, updated: null };
   const altTable = (rows: Array<[string, number]>) => ({ snapCount: 168, days: 7, byTicker: new Map(rows) });
   const bare = (ticker: string, mentions: number): MentionItem => ({ rank: 1, ticker, mentions, upvotes: null });
 
