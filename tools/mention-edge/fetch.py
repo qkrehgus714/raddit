@@ -1,6 +1,7 @@
 """야후 일봉과 분할(volatility-study/fetch.py 와 같은 출처). 받은 티커는 건너뛰므로 끊겨도 이어 받는다.
 
     python fetch.py <data 폴더> <shard> <n> [시작일 끝일]
+    python fetch.py <data 폴더> <shard> <n> splits        # 가격 구간 뒤의 분할만. 야후 가격은 오늘까지의 분할로 보정돼 있어 빠지면 당시 가격이 틀린다
 """
 import concurrent.futures as cf, sys, threading, time
 from pathlib import Path
@@ -10,12 +11,12 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 L = threading.local()
 
 
-def one(tk, a, b):
+def one(tk, a, b, iv="1d"):
     if not hasattr(L, "s"): L.s = requests.Session(); L.s.headers.update(UA)
     err = None
     for k in range(4):
         try:
-            r = L.s.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{tk}", params=dict(period1=a, period2=b, interval="1d", events="split"), timeout=10)
+            r = L.s.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{tk}", params=dict(period1=a, period2=b, interval=iv, events="split"), timeout=10)
             if r.status_code == 429 or r.status_code >= 500: err = r.status_code; time.sleep(4 * (k + 1)); continue
             if r.status_code != 200: return tk, None, None, None, r.status_code
             x = r.json()["chart"]["result"][0]
@@ -30,7 +31,13 @@ def one(tk, a, b):
 
 if __name__ == "__main__":
     d, i, n = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
-    a, b = (int(pd.Timestamp(x, tz="UTC").timestamp()) for x in (sys.argv[4:6] or ("2018-06-01", "2025-03-01")))
+    late = sys.argv[4:5] == ["splits"]
+    a, b = (int(pd.Timestamp(x, tz="UTC").timestamp()) for x in (("2025-03-01", str(pd.Timestamp.now().date())) if late else sys.argv[4:6] or ("2018-06-01", "2025-03-01")))
+    if late:
+        t = pd.read_csv(d / "tickers.csv", keep_default_na=False).ticker.tolist()[i::n]
+        with cf.ThreadPoolExecutor(5) as ex: R = list(ex.map(lambda x: one(x, a, b, "1mo"), t))
+        pd.DataFrame([x for r in R for x in (r[2] or [])], columns=["ticker", "ts", "num", "den"]).to_csv(d / f"split_{i}_late.csv", index=False)
+        bad = [(r[0], r[4]) for r in R if r[1] is None]; sys.exit(print(i, "분할", sum(len(r[2] or []) for r in R), "실패", len(bad), bad[:80]))
     syms = ["SPY"] * (i == 0) + pd.read_csv(d / "tickers.csv", keep_default_na=False).ticker.tolist()[i::n]
     done = {t for f in d.glob(f"px_{i}_*.parquet") for t in pd.read_parquet(f, columns=["ticker"]).ticker.unique()}
     syms = [s for s in syms if s not in done]
