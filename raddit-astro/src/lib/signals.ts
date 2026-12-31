@@ -17,6 +17,7 @@ import * as up from "./upstream";
 import type { MentionItem, SpikeQuote } from "./upstream";
 import { checkNews, etDay, isMarketWindow, marketSession, SPIKE } from "./spike";
 import type { MarketSession } from "./spike";
+import { APEWISDOM_OK, resolveMentions, tradestieBaseline, type MentionSourceInfo } from "./mentionSource";
 import { getDaily, peekFinraShortMap } from "./services";
 import { WORD_TICKERS } from "./wordTickers";
 import { marketFactor } from "./marketFactor";
@@ -343,6 +344,8 @@ export interface SignalsPayload {
     /** 시장 배수 (B2) — 평소에 곱한 값. 1 이면 보정 없음 */
     market_factor: number;
   };
+  /** 언급 수의 출처. apewisdom 이 아니면 baseline·ratio 도 그 출처의 지난 날들로 낸 값이다 */
+  source: MentionSourceInfo;
   persisted: boolean;             // signal_event 를 저장할 수 있는지 (DB 유무)
   items: SignalItem[];
   unrelated: UnrelatedItem[];
@@ -548,6 +551,7 @@ function setLive(
  * 건드리지 않는다. 등급은 직전 판정 상태를 이전 등급으로 삼아 같은 규칙(judgeSurge·holdLevel)으로 본다.
  */
 export async function refreshLive(deps: SignalDeps = depsOverride ?? REAL, nowMs: number = Date.now()): Promise<void> {
+  if (stateSource !== "apewisdom") return; // 지도 이력은 ApeWisdom 값이라 다른 출처 점을 얹지 않는다
   const mentions = dedupe(await deps.fetchMentions());
   const table = deps.baseline(nowMs);
   setLive(mentions, table, (t, M, B) => holdLevel(states.get(t)?.level ?? null,
@@ -584,12 +588,19 @@ export function setUnrelatedSource(fn: typeof unrelatedSource): void {
 
 /** 테스트 전용 */
 export function _resetSignalState(): void {
-  states.clear();
-  ring.length = 0;
+  resetSourceState();
+  stateSource = "apewisdom";
   baselineCache = null;
   latest = null;
   latestAt = 0;
   poolCache = null;
+}
+
+/** 앞 회차에 기대는 상태(이전 등급·한 시간 전 언급·실시간 점)의 출처. 바뀌면 전부 버린다 — 단위가 달라 이어 쓰면 가짜 급증이 된다 */
+let stateSource: MentionSourceInfo["id"] = "apewisdom";
+function resetSourceState(): void {
+  states.clear();
+  ring.length = 0;
   liveRows = new Map(); liveTs = 0; liveChangedAt = 0; liveSig = "";
 }
 
@@ -664,11 +675,16 @@ function dedupe(items: MentionItem[]): MentionItem[] {
  * 1회 계산: 언급 → 기준선 → 급증 판정 → 후보만 시세·5일 변화 → 단계 → 이벤트 저장 → 응답.
  * 결과는 모듈에 보관하고 /api/signals 가 직렬화만 한다.
  */
-export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Date.now()): Promise<SignalsPayload> {
+export async function computeSignals(
+  deps: SignalDeps = REAL, nowMs: number = Date.now(), source: MentionSourceInfo = APEWISDOM_OK,
+): Promise<SignalsPayload> {
+  const isApe = source.id === "apewisdom";
   const nowSec = Math.floor(nowMs / 1000);
   const mentions = dedupe(await deps.fetchMentions());
   const table = deps.baseline(nowMs);
-  const factor = liveMarketFactor(mentions, table);
+  // 다른 출처는 '오늘 누적'이라 이른 시간엔 전부 적다. 시장 배수를 곱하면 평소가 낮아져 가짜 급증이 된다
+  const factor = isApe ? liveMarketFactor(mentions, table) : 1;
+  if (source.id !== stateSource) { resetSourceState(); stateSource = source.id; }
 
   // 가속 링버퍼
   // 판정 후보가 될 수 있는 종목(M ≥ 3)만 담는다 — 840종목 × 2시간을 다 들고 있을 필요가 없다
@@ -692,7 +708,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
 
   // 지도 실시간 점 (#174 후속) — 판정과 같은 평소·등급을 그대로 남긴다
   const lvOf = new Map(cands.map(c => [c.it.ticker, c.level]));
-  setLive(mentions, table, t => lvOf.get(t) ?? null, nowSec, factor);
+  if (isApe) setLive(mentions, table, t => lvOf.get(t) ?? null, nowSec, factor);
 
   // 2) 후보만 시세 (v7 배치) + 5일 변화 (일봉 10분 캐시)
   const quotes = cands.length ? await deps.fetchQuotes([...candTickers]) : new Map<string, SpikeQuote>();
@@ -704,7 +720,8 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   }));
 
   // 3) 단계·이벤트
-  const db = deps.db();
+  // 이벤트 이력에는 출처 칸이 없다 — ApeWisdom 값만 쓴다
+  const db = isApe ? deps.db() : null;
   const items: SignalItem[] = [];
   for (const c of cands) {
     const q = quotes.get(c.it.ticker) ?? null;
@@ -801,6 +818,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
       coverage_7d: items.length ? round2(sevenD / items.length) : 0,
       market_factor: round2(factor),
     },
+    source,
     persisted: db != null,
     items, unrelated, events,
   };
@@ -865,10 +883,20 @@ export async function getSignals(): Promise<SignalsPayload> {
   };
 }
 
+/** 쓸 출처를 고르고 그 출처의 평소값으로 계산한다. */
+async function computeResolved(): Promise<SignalsPayload> {
+  if (depsOverride) return computeSignals(depsOverride);
+  const { items, source } = await resolveMentions("all-stocks");
+  const fetchMentions = async () => items;
+  if (source.id === "apewisdom") return computeSignals({ ...REAL, fetchMentions }, Date.now(), source);
+  const table = await tradestieBaseline();
+  return computeSignals({ ...REAL, fetchMentions, baseline: () => table }, Date.now(), source);
+}
+
 let inflight: Promise<SignalsPayload> | null = null;
 /** 계산 합치기 — 폴러와 첫 요청이 동시에 돌지 않게. */
 function runOnce(): Promise<SignalsPayload> {
-  if (!inflight) inflight = computeSignals(depsOverride ?? REAL).finally(() => { inflight = null; });
+  if (!inflight) inflight = computeResolved().finally(() => { inflight = null; });
   return inflight;
 }
 

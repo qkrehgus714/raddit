@@ -60,6 +60,16 @@ CREATE TABLE IF NOT EXISTS mention_snap (
   PRIMARY KEY (ts, ticker)
 );
 
+-- ApeWisdom 이 아닌 출처의 언급 (mentionSource.ts). 세는 방식이 달라 mention_snap 과 섞지 않는다.
+CREATE TABLE IF NOT EXISTS mention_alt_snap (
+  source   TEXT    NOT NULL,   -- 'tradestie' = r/wallstreetbets 댓글 오늘 누적, 상위 50
+  ts       INTEGER NOT NULL,
+  ticker   TEXT    NOT NULL,
+  rank     INTEGER NOT NULL,
+  mentions INTEGER NOT NULL,
+  PRIMARY KEY (source, ts, ticker)
+);
+
 CREATE TABLE IF NOT EXISTS quote_snap (
   ts             INTEGER NOT NULL,
   ticker         TEXT    NOT NULL,
