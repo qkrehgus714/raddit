@@ -1523,7 +1523,7 @@ export default function Dashboard(props: { lang: Lang }) {
         )}</Show>
 
         {/* 요약 한 줄 — 목록(필터 통과 종목) 기준이라 전체 종목을 그리는 신호 탭에서는 숨긴다 (점검 D5).
-            "지금 신호" 수는 위 급증 칸 제목과 신호 탭 이름에 있다 */}
+            "지금 신호" 수는 신호 탭 이름에 있다 (급증 칸 제목은 단어 티커를 뺀 수) */}
         <section hidden={activeTab() === "signals"} class="facts ent" style={{ "--i": 3 }} aria-label={t("hero.aria")}>
           <div class="fact">
             <span class="k">{t("tile.topMentioned", { scope: scopeText(lang, { market: marketVal(), maxPrice: tiles().maxPrice }) })}</span>

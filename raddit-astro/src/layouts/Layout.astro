@@ -230,7 +230,6 @@ const description = translate(lang, "page.description");
   .sb-who { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
   .sb-tk { border: 0; background: none; padding: 0; border-radius: 4px; font: 800 20px/1.1 var(--f); letter-spacing: -.02em; }
   .sb-nm { color: var(--ink-2); font-size: 13px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sb-who .chip { flex: none; }
   .sb-x b { font: 800 20px/1.1 var(--f); color: var(--pur-ink); font-variant-numeric: tabular-nums; }
   .sb-m { font-size: 13px; color: var(--ink-2); white-space: nowrap; }
   .sb-m b { font: 800 16px var(--f); color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -712,10 +711,8 @@ const description = translate(lang, "page.description");
     .sb-nm { display: none; }
     .sb-who { flex-wrap: wrap; gap: 1px 6px; }
     .sb-r { grid-template-columns: minmax(max-content, 1fr) auto minmax(44px, auto) auto; }
-    .sb-who .chip { padding: 0 6px; font-size: 10px; }
     .sb-sub { font-size: 12px; line-height: 1.4; margin: 3px 0 5px; }
     .sb-r { gap: 2px 8px; padding: 6px 2px; }
-    .sb-r:has(.chip) { column-gap: 5px; } .sb-r:has(.chip) .sb-who { gap: 1px 4px; } .sb-r:has(.chip) .sb-who .chip { padding: 0 4px; letter-spacing: -.04em; }
     .sb-tk, .sb-x b { font-size: 17px; }
     /* 자리가 모자라면 뒤에서부터 숨긴다: 비교값 → "회 언급" → 언급 수 순 */
     .sb-m b { font-size: 14px; } .sb-m { font-size: 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 3px; height: 21px; line-height: 21px; overflow: hidden; }
