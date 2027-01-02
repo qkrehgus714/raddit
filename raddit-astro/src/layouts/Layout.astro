@@ -162,7 +162,8 @@ const description = translate(lang, "page.description");
   .help-pop p { margin: 6px 0 0; }
 
   /* ── 머리 ── */
-  .hd { display: grid; grid-template-columns: auto 1fr auto; gap: 18px; align-items: center; }
+  /* 오른쪽 버튼 묶음이 남는 폭을 받아 두 줄로 접힌다 — 묶음이 길어도 계기판이 로고 부제·시계를 덮지 않게 */
+  .hd { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 18px; align-items: center; }
   .logo { margin: 0; display: flex; align-items: center; gap: 10px; font: 800 28px/1 var(--f); letter-spacing: -.03em; }
   .logo small { display: block; font: 500 12px var(--mono); color: var(--ink-2); letter-spacing: .02em; margin-top: 4px; }
   .flame { width: 38px; height: 38px; flex: none; border-radius: 12px; background: var(--org); border: 2px solid var(--bd); display: grid; place-items: center; box-shadow: var(--sh-s); transform: rotate(-6deg); }
@@ -769,6 +770,8 @@ const description = translate(lang, "page.description");
     .smap-player .clock { flex: 1; min-width: 0; }
     .smap-player .sl { order: 5; flex-basis: 100%; }
     .toast { font-size: 15px; }
+    /* 떠 있는 의견 버튼이 목록의 가격·등락률을 가려서, 휴대폰에서는 페이지 맨 아래에 놓는다 */
+    .fb-btn { position: static; display: flex; margin: 0 16px 24px auto; }
   }
   /* 손가락으로 누르는 기기: 보이는 크기는 그대로, 눌리는 자리만 넓힌다 */
   @media (pointer: coarse) {
