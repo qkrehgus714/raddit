@@ -69,6 +69,7 @@ export default function SurgeBoard(p: {
       <p class="sb-sub">{p.loading() ? "\u00a0" : t(basis() === "usual" ? "sb.sub" : basis() === "day" ? "sb.subDay" : "sb.subTradestie")}</p>
       <Show when={tickers().length} fallback={
         <p class="sb-empty">{p.failed() ? t("sig.loadFailed") : p.loading() ? t("common.loading")
+          : board().words ? t("sb.onlyWords", { n: board().words })
           : t("sb.empty") + (board().watch ? " " + t("sb.emptyWatch", { n: board().watch }) : "")}</p>
       }>
         <div class="sb-rows" ref={ref} role="list">
@@ -79,7 +80,6 @@ export default function SurgeBoard(p: {
               <div class="sb-r" role="listitem" data-k={tk} onClick={() => p.onOpen(tk)}>
                 <div class="sb-who">
                   <button type="button" class="sb-tk" aria-label={t("sb.open", { tk })} onClick={(e) => { e.stopPropagation(); p.onOpen(tk); }}>{tk}</button>
-                  <Show when={r().flags.includes("word_ticker")}><span class="chip word" title={t("tag.wordTitle")}>{t("tag.word")}</span></Show>
                   <span class="sb-nm">{r().name ?? ""}</span>
                 </div>
                 <div class="sb-x" title={t("sb.ratioTitle")}><b>×{p.num({ v: r().ratio.toFixed(1), k: `sb:${tk}:x` })}</b></div>
@@ -96,7 +96,9 @@ export default function SurgeBoard(p: {
         </div>
       </Show>
       <div class="sb-f">
-        <Show when={tickers().length}><p>{t("sb.caveat")}</p></Show>
+        <Show when={tickers().length}>
+          <p><Show when={board().words}>{t("sb.words", { n: board().words })}<br /></Show>{t("sb.caveat")}</p>
+        </Show>
         <button type="button" class="btn sb-more" onClick={p.onMore}>{t("sb.more")}</button>
       </div>
     </section>
