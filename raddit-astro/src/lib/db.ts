@@ -60,6 +60,16 @@ CREATE TABLE IF NOT EXISTS mention_snap (
   PRIMARY KEY (ts, ticker)
 );
 
+-- ApeWisdom 이 아닌 출처의 언급 (mentionSource.ts). 세는 방식이 달라 mention_snap 과 섞지 않는다.
+CREATE TABLE IF NOT EXISTS mention_alt_snap (
+  source   TEXT    NOT NULL,   -- 'tradestie' = r/wallstreetbets 댓글 오늘 누적, 상위 50
+  ts       INTEGER NOT NULL,
+  ticker   TEXT    NOT NULL,
+  rank     INTEGER NOT NULL,
+  mentions INTEGER NOT NULL,
+  PRIMARY KEY (source, ts, ticker)
+);
+
 CREATE TABLE IF NOT EXISTS quote_snap (
   ts             INTEGER NOT NULL,
   ticker         TEXT    NOT NULL,
@@ -117,14 +127,49 @@ CREATE TABLE IF NOT EXISTS page_view (
   path       TEXT    NOT NULL,
   ref_host   TEXT,               -- 외부 리퍼러의 호스트만 (자기 사이트면 NULL)
   utm_source TEXT,
-  visitor    TEXT    NOT NULL
+  visitor    TEXT    NOT NULL,
+  lang       TEXT,               -- 보여 준 화면 언어 'ko' | 'en'
+  device     TEXT                -- 'desktop' | 'mobile' | 'tablet'
 );
 CREATE INDEX IF NOT EXISTS idx_page_view_day ON page_view(day);
+
+-- 주요 동작 (visits.ts trackEvent). 종목 열기·탭 전환·차트 기간·공유. visitor 는 page_view 와 같은 해시
+CREATE TABLE IF NOT EXISTS ui_event (
+  id      INTEGER PRIMARY KEY,
+  ts      INTEGER NOT NULL,   -- epoch sec
+  day     TEXT    NOT NULL,   -- UTC 'YYYY-MM-DD'
+  name    TEXT    NOT NULL,   -- 'ticker_open' | 'tab' | 'range' | 'share'
+  value   TEXT    NOT NULL,
+  visitor TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ui_event_day ON ui_event(day, name);
+
+-- 의견 (feedback.ts). ip_hash 는 속도 제한에만 쓰고, 날이 바뀌면 NULL 로 지운다
+CREATE TABLE IF NOT EXISTS feedback (
+  id      INTEGER PRIMARY KEY,
+  ts      INTEGER NOT NULL,   -- epoch sec
+  day     TEXT    NOT NULL,   -- UTC 'YYYY-MM-DD'
+  kind    TEXT    NOT NULL,   -- 'useful' | 'confusing' | 'bug' | 'feature'
+  message TEXT    NOT NULL,
+  email   TEXT,               -- 답장을 원할 때만 직접 적은 값
+  screen  TEXT,               -- 'list' | 'grid' | 'signals' | 'detail:TICKER'
+  lang    TEXT,
+  device  TEXT,
+  ip_hash TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_day ON feedback(day);
 
 -- 그날의 소금. 날이 바뀌면 지난 행을 지운다 — 지난 해시를 IP 로 되돌릴 수 없게.
 CREATE TABLE IF NOT EXISTS visit_salt (
   day  TEXT PRIMARY KEY,
   salt TEXT NOT NULL
+);
+
+-- 오너 로그인 세션 (owner.ts). 토큰 원문은 두지 않는다. password_id 는 비밀번호 해시의 해시 — 바꾸면 옛 세션이 끊긴다
+CREATE TABLE IF NOT EXISTS owner_session (
+  token_hash  TEXT PRIMARY KEY,
+  password_id TEXT    NOT NULL,
+  expires_at  INTEGER NOT NULL   -- epoch sec
 );
 `;
 
@@ -135,6 +180,8 @@ CREATE TABLE IF NOT EXISTS visit_salt (
  */
 const ADDED_COLUMNS: Array<{ table: string; column: string; type: string }> = [
   { table: "quote_snap", column: "ext_price", type: "REAL" },
+  { table: "page_view", column: "lang", type: "TEXT" },
+  { table: "page_view", column: "device", type: "TEXT" },
 ];
 
 export function migrate(handle: DatabaseSync): void {
@@ -173,6 +220,8 @@ export function getDb(loader: () => SqliteModule | null = loadSqlite): DatabaseS
     const handle = new sqlite.DatabaseSync(path);
     // 수집이 도는 동안에도 읽기가 막히지 않게. :memory: 는 WAL 을 지원하지 않는다.
     if (path !== ":memory:") handle.exec("PRAGMA journal_mode = WAL");
+    // 백필 작업(raddit-reddit/backfill.py, #199)이 같은 파일에 쓴다 — 쓰기 잠금이 겹치면 바로 실패하지 말고 기다린다
+    handle.exec("PRAGMA busy_timeout = 5000");
     handle.exec(SCHEMA);
     migrate(handle);
     db = handle;

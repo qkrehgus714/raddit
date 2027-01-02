@@ -15,26 +15,31 @@
  * prefers-reduced-motion 이면 보간·파동·꼬리·미끄러짐·맥박 없이 시각 단위 정지 화면.
  * 탭이 숨으면 모든 루프를 멈추고, 지도가 화면 밖이면 미끄러짐·맥박 루프도 멈춘다.
  */
-import { batch, createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from "solid-js";
+import { batch, type JSX, createSignal, createMemo, createEffect, onMount, onCleanup, Show, For } from "solid-js";
 import type { MentionHistory } from "../lib/mentionHistory";
-import { advance, crossings, interp, mergeUpdate, nextFetchDelay, remapPos, sameLive, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
+import { advance, crossings, interp, mergeUpdate, nextFetchDelay, onlyTickers, remapPos, sameLive, withLive, type LiveSnap, type PlayerState, type Speed } from "../lib/mapPlayer";
 import {
   enteredSignal, glideAt, glideDuration, glideFps, glideFrom, growthRate, phaseOf, pulsePeriod, pulseWave, PULSE_FPS,
   type Glide, type XY,
 } from "../lib/mapMotion";
 import {
-  domainOf, endAnchored, labelCap, levelAt, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths,
+  domainOf, endAnchored, labelCands, labelCap, levelAt, linePath, listAt, makeScale, placeLabels, ratioCurve, ratioOf, sparkPaths,
   type Box, type ListItem,
 } from "../lib/mentionMap";
 import { fmtPrice, sessionTag, stageDesc, stageName, type PriceSession, type Stage } from "../lib/format";
-import { makeT, translate, type Lang } from "../lib/i18n";
+import { makeT, type Lang } from "../lib/i18n";
+import { stars } from "../lib/hype";
+import { hmsLabel, timeLabel, tzLabel } from "../lib/displayTime";
+import Help from "./Help";
 
 /** 신호 API 행에서 지도가 쓰는 부분 — 이름·단계·가격(참고) */
 export interface MapSigInfo {
   ticker: string; name: string | null; stage: Stage;
   price: number | null; price_session?: PriceSession | null; p1: number | null;
+  /** 오른쪽 신호 카드에 한 줄로 보이는 최근 뉴스 제목 (#211) */
+  news_title?: string | null;
 }
-/** 지도에서 고른 종목의 그 시각 값. at = "12:00" 같은 KST 시각 */
+/** 지도에서 고른 종목의 그 시각 값. at = "12:00 KST"·"22:00 ET" 처럼 화면 시간대의 시각 */
 export interface MapPick {
   ticker: string; at: string; m: number | null; b: number | null; rank: number | null; ratio: number | null;
   /** 지금 시각을 보고 있었나 — 아니면 현재 단계를 과거 언급과 섞지 않는다 */
@@ -43,15 +48,6 @@ export interface MapPick {
 
 type Level = "strong" | "surge" | "watch";
 
-export function kstLabel(ts: number, lang: Lang = "ko"): { day: string; hm: string } {
-  const d = new Date((ts + 9 * 3600) * 1000);
-  const wd = translate(lang, "map.weekdays");
-  const days = wd.includes(",") ? wd.split(",") : [...wd];
-  return {
-    day: `${d.getUTCMonth() + 1}/${d.getUTCDate()} (${days[d.getUTCDay()]})`,
-    hm: String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0"),
-  };
-}
 const fmtB = (b: number) => (b < 0.05 ? "0" : b < 10 ? b.toFixed(1) : b.toFixed(0));
 const ease = (f: number) => f * f * (3 - 2 * f);
 const TRAIL = 6;          // 꼬리: 최근 6시간
@@ -60,7 +56,6 @@ const COUNT_MS = 600;
 const FLASH_MS = 1200;
 /** 실시간 점 재조회 간격 — 서버 폴러(장중 90초)가 값을 바꾸는 주기보다 짧게 */
 const LIVE_MS = 60_000;
-const hms = (ts: number) => new Date((ts + 9 * 3600) * 1000).toISOString().slice(11, 19);
 
 export default function SignalMap(props: {
   lang: Lang;
@@ -68,6 +63,12 @@ export default function SignalMap(props: {
   /** 신호 조회 상태 문구 — 불러오는 중·실패면 "신호 목록 밖"이라 단정하지 않는다. 정상이면 "" */
   sigNote?: () => string;
   onOpen: (pick: MapPick, info: MapSigInfo | null) => void;
+  /** 지도 카드 머리에 붙는 세션 배지(야간 등) — Dashboard 가 그린다 (#211) */
+  badge?: () => JSX.Element;
+  /** 효과음 (#211): 종목이 ×3 구역에 들어올 때 · 실시간 값이 바뀔 때 · 버튼 */
+  sfx?: { play: (n: "tick" | "chime" | "click") => void };
+  /** 종목이 ×3 구역에 막 들어왔을 때 — Dashboard 가 급증 토스트를 띄운다 (#211, 디자인 B) */
+  onSurge?: (tickers: string[]) => void;
 }) {
   const lang = props.lang;
   const t = makeT(lang);
@@ -77,8 +78,21 @@ export default function SignalMap(props: {
   /** 실시간 스냅샷(/api/mention-live) — 평소엔 1개, 이동 애니메이션 동안 직전 것까지 2개 */
   const [lives, setLives] = createSignal<LiveSnap[]>([]);
   const [liveInfo, setLiveInfo] = createSignal<{ checked: number; changed: number; poll: number } | null>(null);
-  /** 화면에 그리는 데이터 = 이력 + 실시간 프레임 */
-  const hist = createMemo(() => { const b = base(); return b ? withLive(b, lives()) : null; });
+  /** 보기 범위 (F1): 전체 / $5 미만 소형주만. 이 브라우저에만 기억한다 */
+  const SCOPE_KEY = "raddit-map-scope";
+  const [smallOnly, setSmallOnly] = createSignal(false);
+  onMount(() => { try { setSmallOnly(localStorage.getItem(SCOPE_KEY) === "small"); } catch { /* 저장소 없음 */ } });
+  const pickScope = (small: boolean) => {
+    setSmallOnly(small);
+    try { localStorage.setItem(SCOPE_KEY, small ? "small" : "all"); } catch { /* 저장소 없음 */ }
+  };
+  /** 화면에 그리는 데이터 = 이력 + 실시간 프레임 (소형주만 보기면 서버가 고른 $5 미만 종목만) */
+  const hist = createMemo(() => {
+    const b = base();
+    if (!b) return null;
+    const h = withLive(b, lives());
+    return smallOnly() ? onlyTickers(h, new Set(b.small ?? [])) : h;
+  });
   const [err, setErr] = createSignal("");
   const [W, setW] = createSignal(0);
   const [sel, setSel] = createSignal<string | null>(null);
@@ -168,6 +182,7 @@ export default function SignalMap(props: {
     // 페이지를 연 직후 첫 실시간 값은 '새로 온 값'이 아니라 처음 보여 주는 지금 값 — 미끄러지지 않고 바로 자리
     if (!cur) snapGlide = true;
     batch(() => { setLives([d]); if (s.follow) setPs({ ...s, pos: nextH.frames.length - 1 }); });
+    if (cur) props.sfx?.play("tick");
     // ×3 진입 파동: 지금 보던 화면 → 새 값 사이에 강·급증으로 들어온 종목
     if (s.follow && !s.playing && !s.reduced && prevH?.frames.length) {
       const h = hist();
@@ -248,6 +263,8 @@ export default function SignalMap(props: {
     const t = performance.now();
     setRipples([...ripples(), ...crossed.map((tk, k) => ({ id: t + k, tk, t0: t }))]);
     setFlash(new Set(crossed));
+    props.sfx?.play("chime");
+    props.onSurge?.(crossed);
     clearTimeout(flashT);
     flashT = setTimeout(() => setFlash(new Set<string>()), FLASH_MS);
     kick();
@@ -434,18 +451,21 @@ export default function SignalMap(props: {
       if (m == null || b == null) return [];
       const lv = levelAt(h, tk, i), sig = lv === "strong" || lv === "surge";
       const isNew = i > 0 && h.m[tk][i - 1] == null;
-      return [{ tk, x: s.x(b), y: s.y(m), r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, isNew, ratio: ratioOf(m, b, h.K) }];
+      return [{ tk, m, x: s.x(b), y: s.y(m), r: sig ? Math.min(14, 3 + Math.sqrt(m) * 0.9) : 3.5, lv, sig, isNew, ratio: ratioOf(m, b, h.K) }];
     });
   });
   const labelAt = createMemo(() => {
-    // 좁은 화면은 신호·선택 종목만 이름을 단다(관찰까지 달면 점을 덮는다)
+    // 좁은 화면은 신호·선택 종목만 이름을 단다(관찰까지 달면 점을 덮는다).
+    // 이름 붙은 점이 3개 미만이면 언급 상위에 흐린 이름을 더한다 (점검 D4)
     const narrow = box().W < 500;
-    const cand = pts().filter(p => p.sig || p.tk === sel() || (!narrow && p.lv === "watch"));
-    return placeLabels(cand.map(p => ({ id: p.tk, x: p.x, y: p.y, r: p.r,
-      prio: (p.tk === sel() ? 1e6 : 0) + (p.sig ? 1e4 : 0) + p.ratio })), box(),
+    const cand = labelCands(pts(), sel(), narrow);
+    const ids = new Set(cand.map(c => c.tk));
+    return placeLabels(cand.map(p => ({ id: p.tk, x: p.x, y: p.y, r: p.r, prio: p.prio })), box(),
       { max: labelCap(box().W), blocked: statics()?.blocked ?? [],
-        dots: pts().filter(p => p.sig || p.lv === "watch").map(p => ({ id: p.tk, x: p.x, y: p.y, r: p.r })) });
+        dots: pts().filter(p => p.sig || p.lv === "watch" || ids.has(p.tk)).map(p => ({ id: p.tk, x: p.x, y: p.y, r: p.r })) });
   });
+  /** 흐린 이름(언급 상위 보충) 종목 */
+  const faintLab = createMemo(() => new Set(labelCands(pts(), sel(), box().W < 500).filter(c => c.faint).map(c => c.tk)));
   const ptAt = createMemo(() => new Map(pts().map(p => [p.tk, p])));
   /** 라벨 위치 = 정수 시각 배치 + (보간 위치 − 정수 시각 위치) */
   const labelPos = (tk: string) => {
@@ -486,9 +506,9 @@ export default function SignalMap(props: {
 
   const pick = (tk: string): MapPick => {
     const h = hist()!, i = pos(), m = h.m[tk]?.[i] ?? null, b = h.b[tk]?.[i] ?? null;
-    return { ticker: tk, at: kstLabel(h.frames[i]).hm + " KST", now: atNow(), m, b, rank: h.r[tk]?.[i] ?? null, ratio: m != null && b != null ? ratioOf(m, b, h.K) : null };
+    return { ticker: tk, at: `${timeLabel(h.frames[i], lang).hm} ${tzLabel(lang)}`, now: atNow(), m, b, rank: h.r[tk]?.[i] ?? null, ratio: m != null && b != null ? ratioOf(m, b, h.K) : null };
   };
-  const choose = (tk: string) => { setSel(tk); setSheet(true); };
+  const choose = (tk: string) => { setSel(tk); setSheet(true); props.sfx?.play("click"); };
 
   const det = createMemo(() => {
     const tk = sel(), h = hist(); if (!tk || !h || !h.m[tk]) return null;
@@ -509,193 +529,234 @@ export default function SignalMap(props: {
   });
   const sparkFor = (tk: string) => (spark()?.tk === tk ? spark()!.c : null);
 
-  const at = () => (n() ? kstLabel(hist()!.frames[pos()], lang) : null);
+  const at = () => (n() ? timeLabel(hist()!.frames[pos()], lang) : null);
   /** 지금 보는 프레임이 실시간(이력 뒤에 붙은 것)인가 */
   const isLiveFrame = () => !!base() && pos() >= base()!.frames.length;
   const tempBase = () => n() > 0 && hist()!.baseline[pos()]?.[0] === "24h";
 
+  const lvCls = (l: string | null | undefined) => (l === "strong" ? "lv-s" : l === "surge" ? "lv-u" : l === "watch" ? "lv-w" : "");
+  const fmtPct1 = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
+
   return (
     <div class="smap">
-      <div class="smap-head">
-        <h2>{t("map.title")}</h2>
-        <span class="smap-at">
-          <Show when={liveInfo()?.checked} fallback={t("map.hourly")}>
-            {t("map.live", {
-              checked: hms(liveInfo()!.checked), changed: hms(liveInfo()!.changed).slice(0, 5),
-              every: liveInfo()!.poll >= 120 ? t("map.everyMin", { n: Math.round(liveInfo()!.poll / 60) }) : t("map.everySec", { n: liveInfo()!.poll }),
-            })}
-          </Show>
-        </span>
-      </div>
-      <Show when={n() > 1}>
-        <div class="smap-player">
-          <button type="button" class="pp" onClick={togglePlay} disabled={ps().reduced}
-            aria-label={ps().playing ? t("map.pause") : t("map.play")} title={ps().reduced ? t("map.reduced") : ""}>
-            <Show when={ps().playing} fallback={<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1 L12 7 L3 13 Z" fill="currentColor" /></svg>}>
-              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1" width="3.5" height="12" fill="currentColor" /><rect x="8.5" y="1" width="3.5" height="12" fill="currentColor" /></svg>
-            </Show>
-          </button>
-          <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} KST{isLiveFrame() ? t("map.liveTag") : ""}</small></div>
-          <select class="spd" aria-label={t("map.speed")} disabled={ps().reduced} value={String(ps().speed)}
-            onChange={(e) => setPs({ ...ps(), speed: Number(e.currentTarget.value) as Speed })}>
-            <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
-          </select>
-          <input type="range" class="sl" min="0" max={last()} step={ps().reduced ? 1 : 0.01} value={ps().pos}
-            aria-label={t("map.time")} aria-valuetext={at() ? `${at()!.day} ${at()!.hm}` : ""}
-            onInput={(e) => seek(Number(e.currentTarget.value))} />
-          <button type="button" class="live" classList={{ on: ps().follow }} onClick={toLatest} disabled={ps().follow}>{t("map.latest")}</button>
-        </div>
-      </Show>
-      <p class="smap-sub">{t("map.sub")}
-        {tempBase() ? t("map.tempBase") : ""}</p>
-      <div class="smap-split">
-        <section class="smap-left" ref={wrap}>
-          <Show when={hist() && n() > 0 && scale()} fallback={
-            <div class="smap-empty" style={{ height: `${box().H}px` }}>
-              {err() || (hist() ? t("map.noHistory") : <span class="smap-skel" aria-label={t("common.loading")} />)}
+      <div class="sgrid">
+        {/* 왼쪽: 지도 카드 — 이 카드의 높이가 오른쪽 목록 패널 높이를 정한다 (#211) */}
+        <div class="mapcard ent" style={{ "--i": 1 }}>
+          <div class="mh">
+            <div class="seg smap-scope" role="group" aria-label={t("map.scope")}>
+              <button type="button" aria-pressed={!smallOnly()} onClick={() => { props.sfx?.play("click"); pickScope(false); }}>{t("map.scopeAll")}</button>
+              <button type="button" aria-pressed={smallOnly()} onClick={() => { props.sfx?.play("click"); pickScope(true); }}>{t("map.scopeSmall")}</button>
             </div>
-          }>
-            <svg class="smap-svg" viewBox={`0 0 ${box().W} ${box().H}`} width={box().W} height={box().H}
-              role="group" aria-label={t("map.aria")}>
-              <g>
-                <For each={statics()!.xt}>{(v) => <>
-                  <line class="grid" x1={scale()!.x(v)} x2={scale()!.x(v)} y1={scale()!.Y1} y2={scale()!.Y0} />
-                  <text class="axis" x={scale()!.x(v)} y={scale()!.Y0 + 15} text-anchor="middle">{v}</text>
-                </>}</For>
-                <For each={statics()!.yt}>{(v) => <>
-                  <line class="grid" x1={scale()!.X0} x2={scale()!.X1} y1={scale()!.y(v)} y2={scale()!.y(v)} />
-                  <text class="axis" x={scale()!.X0 - 6} y={scale()!.y(v) + 4} text-anchor="end">{v}</text>
-                </>}</For>
-                <Show when={statics()!.zone}><polygon class="zone" points={statics()!.zone} /></Show>
-                <For each={statics()!.lines}>{(l) => <>
-                  <polyline class={`diag${l.k === 3 ? " k" : ""}`} points={l.d} />
-                  <Show when={l.t}><text class={`dl${l.k === 3 ? " k" : ""}`} x={l.lx} y={l.ly} text-anchor="end">{l.t}</text></Show>
-                </>}</For>
-                <text class="axis" x={scale()!.X1} y={box().H - 4} text-anchor="end">{t("map.axisX")}</text>
-                <text class="axis" x={scale()!.X0 + 4} y={scale()!.Y1 + 10}>{t("map.axisY")}</text>
-              </g>
-              <g>
-                <For each={hist()!.tickers}>{(tk) => {
-                  const d = () => draw().get(tk);
-                  return <Show when={d()?.trail}>
-                    <path classList={{ trail: true, q: !d()!.sig }} d={d()!.trail} style={{ opacity: d()!.op }} />
-                  </Show>;
-                }}</For>
-              </g>
-              <g>
-                <For each={hist()!.tickers}>{(tk) => {
-                  const d = () => draw().get(tk);
-                  return <Show when={d()?.tgt}>
-                    <circle class="tgt" cx={d()!.tgt![0]} cy={d()!.tgt![1]} r={Math.max(d()!.r + 3, 7)} />
-                  </Show>;
-                }}</For>
-              </g>
-              <g>
-                <For each={ripples()}>{(r) => {
-                  const d = () => draw().get(r.tk), k = () => Math.min(1, Math.max(0, (now() - r.t0) / RIPPLE_MS));
-                  return <Show when={d()}>
-                    <circle class="ripple" cx={d()!.p[0]} cy={d()!.p[1]} r={6 + 34 * k()} style={{ opacity: 1 - k(), "stroke-width": 3 * (1 - k()) + 0.5 }} />
-                  </Show>;
-                }}</For>
-              </g>
-              <g>
-                <For each={hist()!.tickers}>{(tk) => {
-                  const d = () => draw().get(tk);
-                  return <Show when={d()}>
-                    <g class="pt-g" onClick={() => choose(tk)} style={{ opacity: d()!.op }}
-                      tabindex="0" role="button" aria-label={t("map.detail", { tk })}
-                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(tk); } }}>
-                      <circle class="hit" cx={d()!.p[0]} cy={d()!.p[1]} r={Math.max(d()!.r, 11)} />
-                      {/* 맥박: 퍼지지 않고 제자리에서 밝아졌다 어두워진다 — ×3 진입 파동(퍼지는 고리)과 구별 */}
-                      <Show when={pulseOn() && pulses().get(tk)}>{(q) =>
-                        <circle class="halo" cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r + 3 + 1.5 * pulseOf(tk)}
-                          style={{ opacity: pulseOf(tk) * (q().sig ? 0.4 : 0.22) }} />
-                      }</Show>
-                      <circle classList={{ pt: true, q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r * (1 + 0.12 * pulseOf(tk))}>
-                        <title>{tk}{pulses().get(tk) ? t("map.pulse", { pct: pulses().get(tk)!.pct.toFixed(1) }) : ""}</title>
-                      </circle>
-                    </g>
-                  </Show>;
-                }}</For>
-              </g>
-              <g>
-                <For each={hist()!.tickers}>{(tk) => {
-                  const l = () => labelPos(tk), p = () => ptAt().get(tk);
-                  return <Show when={l()}>
-                    <text classList={{ lab: true, q: !p()?.sig }} x={l()!.x} y={l()!.y} style={{ opacity: l()!.op }}>{tk}</text>
-                    <Show when={p()?.isNew && p()?.sig}><text class="newtag" x={l()!.x} y={l()!.y - 13} style={{ opacity: l()!.op }}>NEW</text></Show>
-                  </Show>;
-                }}</For>
-              </g>
-            </svg>
-          </Show>
-        </section>
-
-        <aside class="smap-right">
-          <h3><span>{atNow() ? t("map.now") : t("map.at", { hm: at()?.hm ?? "" })}</span><span class="cnt">{hist() ? t("map.count", { n: list().length }) : ""}</span></h3>
-          <ul class="smap-rows">
-            <Show when={list().length} fallback={
-              <li class="smap-none">{hist() && n() ? t("map.none") : ""}</li>
-            }>
-              <For each={listTk()}>{(tk) => {
-                const it = () => listBy().get(tk)!, inf = () => info().get(tk);
-                const c = () => counted(tk, it().m, it().ratio);
-                return (
-                  <li classList={{ flash: flash().has(tk) }}>
-                    <button type="button" classList={{ sel: sel() === tk }} onClick={() => choose(tk)}>
-                      <span class="t">{tk}</span>
-                      <span class="m">{t("map.rowM", { m: Math.round(c().m), b: fmtB(it().b) })}<span class="lv">{lv(it().level)}</span>
-                        <Show when={inf() && atNow()}><span class="st" title={stageDesc(lang, inf()!.stage)}>{stageName(lang, inf()!.stage)}</span></Show></span>
-                      <span class="x">×{c().ratio.toFixed(1)}</span>
-                    </button>
-                  </li>
-                );
-              }}</For>
-            </Show>
-          </ul>
-
-          <Show when={det()}>
-            <div class="smap-det" classList={{ open: sheet() }} role="region" aria-label={t("map.detail", { tk: det()!.tk })}>
-              <div class="hd">
-                <b>{det()!.tk}</b>
-                <span class="nm">{det()!.inf?.name ?? ""}</span>
-                <span class="x">{det()!.p.ratio != null ? `×${det()!.p.ratio!.toFixed(1)}` : "—"}</span>
-                <button type="button" class="close" aria-label={t("common.close")} onClick={() => setSheet(false)}>&times;</button>
-              </div>
-              <div class="cap">{det()!.p.m != null
-                ? t("map.detM", { m: det()!.p.m!, b: fmtB(det()!.p.b!) }) + (det()!.p.rank != null ? t("map.redditRank", { n: det()!.p.rank! }) : "") + (det()!.lv ? ` · ${lv(det()!.lv!)}` : "")
-                : t("map.offList")}
-                <Show when={det()!.inf && atNow()}>{" · "}<span title={stageDesc(lang, det()!.inf!.stage)}>{stageName(lang, det()!.inf!.stage)}</span></Show>
-              </div>
-              <svg class="spark" viewBox="0 0 360 110" aria-label={t("map.spark", { tk: det()!.tk })}>
-                <path class="ln-k" d={det()!.sp.k} /><path class="ln-b" d={det()!.sp.b} /><path class="ln-m" d={det()!.sp.m} />
-                <line class="head" x1={det()!.sp.sx(ps().pos)} x2={det()!.sp.sx(ps().pos)} y1="0" y2="110" />
-              </svg>
-              <div class="cap">{t("map.sparkCap", { n: base()?.frames.length ?? 0 })}{lives().length ? t("map.sparkLive") : ""}</div>
-              <div class="px">
-                <span class="lbl">{atNow() ? t("map.priceNow") : t("map.priceAt")}</span>
-                <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">{det()!.inf ? t("map.noQuote") : t("map.checkDetail", { why: props.sigNote?.() || t("map.offSignals") })}</span>}>
-                  <b>{fmtPrice(det()!.inf!.price!)}</b>
-                  <Show when={det()!.inf!.price_session && det()!.inf!.price_session !== "regular"}>
-                    <span class="sig-flag">{sessionTag(lang, det()!.inf!.price_session!)}</span></Show>
-                  <Show when={det()!.inf!.p1 != null}>
-                    <span class="dim">{t("map.p1", { v: `${det()!.inf!.p1! > 0 ? "+" : ""}${det()!.inf!.p1!.toFixed(1)}%` })}</span></Show>
-                </Show>
-              </div>
-              <Show when={sparkFor(det()!.tk)} fallback={<div class="pxl-empty">{t("map.priceLoading")}</div>}>
-                <Show when={sparkFor(det()!.tk)!.length >= 2} fallback={<div class="pxl-empty">{t("map.noPrice")}</div>}>
-                  <svg class="pxl" viewBox="0 0 360 56" preserveAspectRatio="none" aria-label={t("map.pxAria", { tk: det()!.tk })}>
-                    <path d={linePath(sparkFor(det()!.tk)!, 360, 56)} />
-                  </svg>
-                  <div class="cap">{t("map.pxCap", { n: sparkFor(det()!.tk)!.length, lo: fmtPrice(Math.min(...sparkFor(det()!.tk)!)), hi: fmtPrice(Math.max(...sparkFor(det()!.tk)!)) })}</div>
-                </Show>
+            {props.badge?.()}
+            <span class="sp" />
+            <span class="smap-at">
+              <Show when={liveInfo()?.checked} fallback={t("map.hourly")}>
+                {t("map.live", {
+                  checked: hmsLabel(liveInfo()!.checked, lang), changed: hmsLabel(liveInfo()!.changed, lang).slice(0, 5),
+                  every: liveInfo()!.poll >= 120 ? t("map.everyMin", { n: Math.round(liveInfo()!.poll / 60) }) : t("map.everySec", { n: liveInfo()!.poll }),
+                })}
               </Show>
-              <button type="button" class="open" onClick={() => props.onOpen(det()!.p, det()!.inf)}>{t("map.open")}</button>
+            </span>
+          </div>
+          <Show when={n() > 1}>
+            <div class="smap-player">
+              <button type="button" class="pp" onClick={() => { props.sfx?.play("click"); togglePlay(); }} disabled={ps().reduced}
+                aria-label={ps().playing ? t("map.pause") : t("map.play")} title={ps().reduced ? t("map.reduced") : ""}>
+                <Show when={ps().playing} fallback={<svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1 L12 7 L3 13 Z" fill="currentColor" /></svg>}>
+                  <svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="1" width="3.5" height="12" fill="currentColor" /><rect x="8.5" y="1" width="3.5" height="12" fill="currentColor" /></svg>
+                </Show>
+              </button>
+              <div class="clock"><b>{at()?.hm}</b><small>{at()?.day} {tzLabel(lang)}{isLiveFrame() ? t("map.liveTag") : ""}</small></div>
+              <select class="spd" aria-label={t("map.speed")} disabled={ps().reduced} value={String(ps().speed)}
+                onChange={(e) => setPs({ ...ps(), speed: Number(e.currentTarget.value) as Speed })}>
+                <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+              </select>
+              <input type="range" class="sl" min="0" max={last()} step={ps().reduced ? 1 : 0.01} value={ps().pos}
+                aria-label={t("map.time")} aria-valuetext={at() ? `${at()!.day} ${at()!.hm}` : ""}
+                onInput={(e) => seek(Number(e.currentTarget.value))} />
+              <button type="button" class="live-btn" classList={{ on: ps().follow }} onClick={toLatest} disabled={ps().follow}>{t("map.latest")}</button>
             </div>
           </Show>
-          <p class="smap-warn">{t("map.warn")}</p>
+          <p class="smap-sub">{t("map.sub")}{tempBase() ? t("map.tempBase") : ""}{" "}<Help label={t("help.map.label")} title={t("help.map.title")} lines={[t("help.map.x"), t("help.map.line"), t("help.map.move"), t("help.map.src")]} /></p>
+          <section class="smap-left" ref={wrap}>
+            <Show when={hist() && n() > 0 && scale()} fallback={
+              <div class="smap-empty" style={{ height: `${box().H}px` }}>
+                {err() || (hist() ? t("map.noHistory") : <span class="smap-skel" aria-label={t("common.loading")} />)}
+              </div>
+            }>
+              <svg class="smap-svg" viewBox={`0 0 ${box().W} ${box().H}`} width={box().W} height={box().H}
+                role="group" aria-label={t("map.aria")}>
+                <g>
+                  <For each={statics()!.xt}>{(v) => <>
+                    <line class="grid" x1={scale()!.x(v)} x2={scale()!.x(v)} y1={scale()!.Y1} y2={scale()!.Y0} />
+                    <text class="axis" x={scale()!.x(v)} y={scale()!.Y0 + 15} text-anchor="middle">{v}</text>
+                  </>}</For>
+                  <For each={statics()!.yt}>{(v) => <>
+                    <line class="grid" x1={scale()!.X0} x2={scale()!.X1} y1={scale()!.y(v)} y2={scale()!.y(v)} />
+                    <text class="axis" x={scale()!.X0 - 6} y={scale()!.y(v) + 4} text-anchor="end">{v}</text>
+                  </>}</For>
+                  <Show when={statics()!.zone}><polygon class="zone" points={statics()!.zone} /></Show>
+                  <For each={statics()!.lines}>{(l) => <>
+                    <polyline class={`diag${l.k === 3 ? " k" : ""}`} points={l.d} />
+                    <Show when={l.t}><text class={`dl${l.k === 3 ? " k" : ""}`} x={l.lx} y={l.ly} text-anchor="end">{l.t}</text></Show>
+                  </>}</For>
+                  <text class="axis" x={scale()!.X1} y={box().H - 4} text-anchor="end">{t("map.axisX")}</text>
+                  <text class="axis" x={scale()!.X0 + 4} y={scale()!.Y1 + 10}>{t("map.axisY")}</text>
+                </g>
+                {/* 6시간 자취 — 등급 색 */}
+                <g>
+                  <For each={hist()!.tickers}>{(tk) => {
+                    const d = () => draw().get(tk);
+                    return <Show when={d()?.trail}>
+                      <path class={`trail ${d()!.sig ? lvCls(d()!.lv) : "q"}`} d={d()!.trail} style={{ opacity: d()!.op }} />
+                    </Show>;
+                  }}</For>
+                </g>
+                <g>
+                  <For each={hist()!.tickers}>{(tk) => {
+                    const d = () => draw().get(tk);
+                    return <Show when={d()?.tgt}>
+                      <circle class="tgt" cx={d()!.tgt![0]} cy={d()!.tgt![1]} r={Math.max(d()!.r + 3, 7)} />
+                    </Show>;
+                  }}</For>
+                </g>
+                <g>
+                  <For each={ripples()}>{(r) => {
+                    const d = () => draw().get(r.tk), k = () => Math.min(1, Math.max(0, (now() - r.t0) / RIPPLE_MS));
+                    return <Show when={d()}>
+                      <circle class="ripple" cx={d()!.p[0]} cy={d()!.p[1]} r={6 + 34 * k()} style={{ opacity: 1 - k(), "stroke-width": 3 * (1 - k()) + 0.5 }} />
+                    </Show>;
+                  }}</For>
+                </g>
+                <g>
+                  <For each={hist()!.tickers}>{(tk) => {
+                    const d = () => draw().get(tk);
+                    return <Show when={d()}>
+                      <g class="pt-g" onClick={() => choose(tk)} style={{ opacity: d()!.op }}
+                        tabindex="0" role="button" aria-label={t("map.detail", { tk })}
+                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(tk); } }}>
+                        <circle class="hit" cx={d()!.p[0]} cy={d()!.p[1]} r={Math.max(d()!.r, 11)} />
+                        {/* 맥박: 퍼지지 않고 제자리에서 밝아졌다 어두워진다 — ×3 진입 파동(퍼지는 고리)과 구별 */}
+                        <Show when={pulseOn() && pulses().get(tk)}>{(q) =>
+                          <circle class={`halo ${lvCls(d()!.lv)}`} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r + 3 + 2.5 * pulseOf(tk)}
+                            style={{ opacity: pulseOf(tk) * (q().sig ? 0.3 : 0.16) }} />
+                        }</Show>
+                        <circle class={`pt ${lvCls(d()!.lv)}`} classList={{ q: !d()!.sig, w: d()!.lv === "watch", sel: tk === sel() }} cx={d()!.p[0]} cy={d()!.p[1]} r={d()!.r * (1 + 0.12 * pulseOf(tk))}>
+                          <title>{tk}{pulses().get(tk) ? t("map.pulse", { pct: pulses().get(tk)!.pct.toFixed(1) }) : ""}</title>
+                        </circle>
+                      </g>
+                    </Show>;
+                  }}</For>
+                </g>
+                <g>
+                  <For each={hist()!.tickers}>{(tk) => {
+                    const l = () => labelPos(tk), p = () => ptAt().get(tk);
+                    return <Show when={l()}>
+                      <text classList={{ lab: true, q: !p()?.sig, faint: faintLab().has(tk) }} x={l()!.x} y={l()!.y} style={{ opacity: l()!.op }}>{tk}</text>
+                      <Show when={p()?.isNew && p()?.sig}><text class="newtag" x={l()!.x} y={l()!.y - 13} style={{ opacity: l()!.op }}>NEW</text></Show>
+                    </Show>;
+                  }}</For>
+                </g>
+              </svg>
+            </Show>
+          </section>
+          <div class="legend">
+            <span><i style={{ background: "var(--pink)" }} />{lv("strong")} {stars("strong")}</span>
+            <span><i style={{ background: "var(--pur)" }} />{lv("surge")} {stars("surge")}</span>
+            <span><i style={{ background: "var(--yel)" }} />{lv("watch")} {stars("watch")}</span>
+            <span>{t("map.legendTrail")}</span>
+          </div>
+        </div>
+
+        {/* 오른쪽: 지금 신호 — 지도 카드와 같은 높이, 넘치면 안에서 스크롤 (#211 오너 요청) */}
+        <aside class="sig-panel ent" style={{ "--i": 2 }}>
+          <div class="sig-panel-in">
+            <div class="mh">
+              <h3 class="h3">{atNow() ? t("map.now") : t("map.at", { hm: at()?.hm ?? "" })}</h3>
+              <span class="cnt">{hist() ? t("map.count", { n: list().length }) : ""}</span>
+              <Help label={t("help.grade.label")} title={t("help.grade.title")} lines={[t("help.grade.levels"), t("help.grade.price"), t("help.grade.etf")]} />
+              <span class="sp" />
+              <Show when={atNow() && liveInfo()?.checked}><span class="live live-pulse">Live</span></Show>
+            </div>
+            <ul class="sig-scroll" tabindex="0" aria-label={t("map.listAria")}>
+              <Show when={list().length} fallback={
+                <li class="smap-none">{hist() && n() ? t("map.none") : err() || hist() ? "" : t("common.loading")}</li>
+              }>
+                <For each={listTk()}>{(tk) => {
+                  const it = () => listBy().get(tk)!, inf = () => info().get(tk);
+                  const c = () => counted(tk, it().m, it().ratio);
+                  return (
+                    <li>
+                      <button type="button" class={`pc lv-${it().level}`} classList={{ sel: sel() === tk, flash: flash().has(tk) }} onClick={() => choose(tk)}>
+                        <span class="tk">{tk}</span>
+                        <span class="x">×{c().ratio.toFixed(1)}</span>
+                        <span class="nm">{inf()?.name ?? ""}</span>
+                        <span class="rw">
+                          <span class="stars" aria-hidden="true">{stars(it().level)}</span>
+                          <b class="lvt">{lv(it().level)}</b>
+                          <Show when={inf() && atNow()}><span class="stg" title={stageDesc(lang, inf()!.stage)}>{stageName(lang, inf()!.stage)}</span></Show>
+                          <span>{t("map.rowM", { m: Math.round(c().m), b: fmtB(it().b) })}</span>
+                          <Show when={inf() && atNow() && inf()!.price != null}>
+                            <span>{fmtPrice(inf()!.price!)}<Show when={inf()!.price_session && inf()!.price_session !== "regular"}><span class="sig-flag">{sessionTag(lang, inf()!.price_session!)}</span></Show></span>
+                            <Show when={inf()!.p1 != null}><span class={inf()!.p1! > 0 ? "up" : inf()!.p1! < 0 ? "down" : ""}>{t("map.p1", { v: fmtPct1(inf()!.p1!) })}</span></Show>
+                          </Show>
+                        </span>
+                        <Show when={inf()?.news_title}><span class="news">{inf()!.news_title}</span></Show>
+                      </button>
+                    </li>
+                  );
+                }}</For>
+              </Show>
+            </ul>
+          </div>
         </aside>
       </div>
+
+      <Show when={det()}>
+        <div class="smap-det" classList={{ open: sheet() }} role="region" aria-label={t("map.detail", { tk: det()!.tk })}>
+          <div class="hd">
+            <span class="k">{t("map.selected")}</span>
+            <b>{det()!.tk}</b>
+            <span class="nm">{det()!.inf?.name ?? ""}</span>
+            <span class="x">{det()!.p.ratio != null ? `×${det()!.p.ratio!.toFixed(1)}` : "—"}</span>
+            <button type="button" class="close" aria-label={t("common.close")} onClick={() => setSheet(false)}>&times;</button>
+          </div>
+          <div>
+            <div class="cap">{det()!.p.m != null
+              ? t("map.detM", { m: det()!.p.m!, b: fmtB(det()!.p.b!) }) + (det()!.p.rank != null ? t("map.redditRank", { n: det()!.p.rank! }) : "") + (det()!.lv ? ` · ${lv(det()!.lv!)}` : "")
+              : t("map.offList")}
+              <Show when={det()!.inf && atNow()}>{" · "}<span title={stageDesc(lang, det()!.inf!.stage)}>{stageName(lang, det()!.inf!.stage)}</span></Show>
+            </div>
+            <svg class="spark" viewBox="0 0 360 110" aria-label={t("map.spark", { tk: det()!.tk })}>
+              <path class="ln-k" d={det()!.sp.k} /><path class="ln-b" d={det()!.sp.b} /><path class="ln-m" d={det()!.sp.m} />
+              <line class="head" x1={det()!.sp.sx(ps().pos)} x2={det()!.sp.sx(ps().pos)} y1="0" y2="110" />
+            </svg>
+            <div class="cap">{t("map.sparkCap", { n: base()?.frames.length ?? 0 })}{lives().length ? t("map.sparkLive") : ""}</div>
+          </div>
+          <div>
+            <div class="px">
+              <span class="lbl">{atNow() ? t("map.priceNow") : t("map.priceAt")}</span>
+              <Show when={det()!.inf && det()!.inf!.price != null} fallback={<span class="dim">{det()!.inf ? t("map.noQuote") : t("map.checkDetail", { why: props.sigNote?.() || t("map.offSignals") })}</span>}>
+                <b>{fmtPrice(det()!.inf!.price!)}</b>
+                <Show when={det()!.inf!.price_session && det()!.inf!.price_session !== "regular"}>
+                  <span class="sig-flag">{sessionTag(lang, det()!.inf!.price_session!)}</span></Show>
+                <Show when={det()!.inf!.p1 != null}>
+                  <span class="dim">{t("map.p1", { v: fmtPct1(det()!.inf!.p1!) })}</span></Show>
+              </Show>
+            </div>
+            <Show when={sparkFor(det()!.tk)} fallback={<div class="pxl-empty">{t("map.priceLoading")}</div>}>
+              <Show when={sparkFor(det()!.tk)!.length >= 2} fallback={<div class="pxl-empty">{t("map.noPrice")}</div>}>
+                <svg class="pxl" viewBox="0 0 360 56" preserveAspectRatio="none" aria-label={t("map.pxAria", { tk: det()!.tk })}>
+                  <path d={linePath(sparkFor(det()!.tk)!, 360, 56)} />
+                </svg>
+                <div class="cap">{t("map.pxCap", { n: sparkFor(det()!.tk)!.length, lo: fmtPrice(Math.min(...sparkFor(det()!.tk)!)), hi: fmtPrice(Math.max(...sparkFor(det()!.tk)!)) })}</div>
+              </Show>
+            </Show>
+          </div>
+          <button type="button" class="open" onClick={() => props.onOpen(det()!.p, det()!.inf)}>{t("map.open")}</button>
+        </div>
+      </Show>
+      <p class="smap-warn">{t("map.warn")}</p>
     </div>
   );
 }

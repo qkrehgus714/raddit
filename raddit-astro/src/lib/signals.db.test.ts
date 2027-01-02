@@ -203,6 +203,34 @@ describe("computeSignals — 1회 계산", () => {
   });
 });
 
+describe("computeSignals — 시장 보정 평소 (B2)", () => {
+  /** 평소 10인 종목 n개가 모두 m 회 — 시장 전체가 같이 움직인 경우 */
+  const crowd = (n: number, m: number) => Array.from({ length: n }, (_, k) => mention(`C${k}`, m, 10));
+  const table = (tickers: string[], b = 10) => ({ snapCount: SIGNAL.MIN_BASELINE_SNAPS, byTicker: new Map(tickers.map(t => [t, b])) });
+
+  it("시장 전체가 3배면 같이 3배 오른 종목은 신호가 아니다", async () => {
+    const ms = crowd(20, 34);
+    const p = await computeSignals(deps({ mentions: ms, baseline: () => table(ms.map(m => m.ticker)) }), NOW * 1000);
+    expect(p.items).toEqual([]);
+    expect(p.baseline.market_factor).toBeCloseTo(3);
+  });
+
+  it("시장이 3배일 때 혼자 15배 뛴 종목은 신호, 평소는 시장 보정값으로 싣는다", async () => {
+    const ms = [...crowd(20, 34), mention("ZZZ", 178, 10)];
+    const p = await computeSignals(deps({
+      mentions: ms, baseline: () => table(ms.map(m => m.ticker)), quotes: { ZZZ: { day_change_pct: 1 } },
+    }), NOW * 1000);
+    expect(p.items.map(i => i.ticker)).toEqual(["ZZZ"]);
+    expect(p.items[0].baseline).toBeCloseTo(30);
+  });
+
+  it("지도 실시간 점의 평소도 같은 보정값", async () => {
+    const ms = crowd(20, 34);
+    await computeSignals(deps({ mentions: ms, baseline: () => table(ms.map(m => m.ticker)) }), NOW * 1000);
+    expect(getMentionLive(["C0"]).m.C0?.[1]).toBeCloseTo(30);
+  });
+});
+
 describe("getSignals — 최신 결과 직렬화", () => {
   it("폴러가 없어도 결과가 2분 넘게 묵으면 다시 계산한다", async () => {
     let calls = 0;
@@ -300,5 +328,44 @@ describe("refreshLive — 장외 시간 실시간 점(언급만)", () => {
     _resetSignalState();
     await refreshLive(deps({ mentions: [mention("CRWD", 15, 5)] }), (NOW + 240) * 1000);
     expect(getMentionLive(["CRWD"]).m.CRWD).toEqual([15, 5, 1, "-"]);
+  });
+});
+
+describe("다른 출처(Tradestie)로 계산할 때", () => {
+  const ALT = { id: "tradestie" as const, reason: "error" as const, since: null, updated: null };
+  const altTable = (rows: Array<[string, number]>) => ({ snapCount: 168, days: 7, byTicker: new Map(rows) });
+  const bare = (ticker: string, mentions: number): MentionItem => ({ rank: 1, ticker, mentions, upvotes: null });
+
+  it("출처를 응답에 밝히고, 이벤트 이력에는 쓰지 않는다", async () => {
+    const p = await computeSignals(deps({ mentions: [bare("ORCL", 62)], baseline: () => altTable([["ORCL", 3]]) }), NOW * 1000, ALT);
+    expect(p.source).toEqual(ALT);
+    expect(p.items.map(i => i.ticker)).toEqual(["ORCL"]);
+    expect(p.events).toEqual([]);
+    expect(recentEvents(getDb()!, NOW)).toEqual([]);
+  });
+
+  it("하루가 덜 지나 전체가 적어도 시장 배수로 평소를 낮추지 않는다 — 가짜 급증 방지", async () => {
+    const names = Array.from({ length: 40 }, (_, i) => `T${String.fromCharCode(65 + (i % 26))}${i > 25 ? "X" : "Y"}`);
+    const p = await computeSignals(deps({ mentions: names.map(n => bare(n, 10)), baseline: () => altTable(names.map(n => [n, 40])) }), NOW * 1000, ALT);
+    expect(p.baseline.market_factor).toBe(1);
+    expect(p.items).toEqual([]);
+  });
+
+  it("출처가 바뀌면 앞 출처의 등급·한 시간 전 값·실시간 점을 이어받지 않는다", async () => {
+    await computeSignals(deps({ mentions: [mention("CRWD", 300, 10)] }), NOW * 1000);
+    expect(getMentionLive([]).m.CRWD).toBeDefined();
+    // CRWD 18 : 평소 8 — 새로 켜질 만큼은 아니고, 이전 등급이 남아 있으면 유지되는 값
+    const p = await computeSignals(deps({ mentions: [bare("CRWD", 18), bare("ORCL", 62)], baseline: () => altTable([["CRWD", 8]]) }), (NOW + H) * 1000, ALT);
+    expect(p.items.map(i => i.ticker)).toEqual(["ORCL"]);
+    expect(getMentionLive(["CRWD"]).m).toEqual({});
+    const back = await computeSignals(deps({ mentions: [mention("ORCL", 400, 10)] }), (NOW + 2 * H) * 1000);
+    expect(back.items[0].accel_1h).toBeNull();
+    expect(back.source.id).toBe("apewisdom");
+  });
+
+  it("다른 출처를 쓰는 동안에는 장외 실시간 점도 새로 그리지 않는다", async () => {
+    await computeSignals(deps({ mentions: [bare("ORCL", 62)], baseline: () => altTable([]) }), NOW * 1000, ALT);
+    await refreshLive(deps({ mentions: [mention("CRWD", 300, 10)] }), (NOW + H) * 1000);
+    expect(getMentionLive(["CRWD"]).m).toEqual({});
   });
 });

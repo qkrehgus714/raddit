@@ -78,6 +78,21 @@ export function listAt(h: MentionHistory, i: number): ListItem[] {
 export interface LabelPt { id: string; x: number; y: number; r: number; prio: number }
 export interface LabelPos { x: number; y: number; w: number }
 
+/**
+ * 이름 후보 (점검 D4). 신호·선택(넓은 화면은 관찰까지)에 이름을 달고, 그게 3개 미만이면 나머지 중
+ * 언급 상위 몇 개(넓은 화면 5, 좁은 화면 3)에 흐린 이름을 더한다 — 신호가 없을 때 회색 점만 남지 않게.
+ * 흐린 이름은 우선순위가 가장 낮아 자리가 없으면 먼저 빠진다.
+ */
+export function labelCands<P extends { tk: string; m: number; lv: string | null; sig: boolean; ratio: number }>(
+  pts: P[], sel: string | null, narrow: boolean,
+): Array<P & { prio: number; faint: boolean }> {
+  const main = pts.filter(p => p.sig || p.tk === sel || (!narrow && p.lv === "watch"));
+  const out = main.map(p => ({ ...p, faint: false, prio: (p.tk === sel ? 1e6 : 0) + (p.sig ? 1e4 : 0) + p.ratio }));
+  if (main.length >= 3) return out;
+  const rest = pts.filter(p => !main.includes(p)).sort((a, b) => b.m - a.m).slice(0, narrow ? 3 : 5);
+  return [...out, ...rest.map(p => ({ ...p, faint: true, prio: -1e4 + p.m / 1e6 }))];
+}
+
 /** 화면 폭별 라벨 상한 — 좁은 화면에서 이름이 점을 덮지 않게. */
 export const labelCap = (W: number) => (W < 500 ? 10 : 24);
 const ASC = 13, DESC = 4; // 12px 글꼴 실제 박스 높이(≈16px)보다 조금 크게

@@ -59,6 +59,28 @@ raddit/
 └── CONTRIBUTING.md    # 기여 가이드라인
 ```
 
+## 🎨 화면 디자인 되돌리기
+
+지금 화면은 디자인 B "Hype Meter"(#211)입니다. 바로 전 디자인은 태그와 브랜치로 남아 있습니다.
+
+- 태그 `design-legacy-v0.6` · 브랜치 `design/legacy` — 둘 다 dev `67ba7e5` (B 적용 직전)
+
+되돌리는 방법 (둘 중 하나):
+
+1. **PR 되돌리기 (권장)** — B 를 넣은 PR 의 머지 커밋을 revert 하는 PR 을 dev 로 올립니다.
+   ```bash
+   git switch -c revert/design-b origin/dev
+   git revert -m 1 <B PR 머지 커밋>
+   git push -u origin revert/design-b   # → dev 로 PR
+   ```
+   B 이후에 들어온 기능은 그대로 남고 화면만 예전으로 돌아갑니다.
+2. **태그 배포 (긴급)** — 서버에서 예전 화면을 바로 띄워야 할 때, 태그를 체크아웃해 빌드합니다.
+   ```bash
+   git fetch --tags && git checkout design-legacy-v0.6
+   cd raddit-astro && npm ci && npm run build
+   ```
+   태그 이후에 들어온 기능까지 빠지므로 임시 조치로만 쓰고, 이어서 1번으로 정리합니다.
+
 ## 🤝 기여하기
 
 버그 제보, 기능 제안, 풀리퀘스트 모두 환영합니다.

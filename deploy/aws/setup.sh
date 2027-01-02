@@ -23,7 +23,9 @@ id raddit >/dev/null 2>&1 || useradd -r -m -d /var/lib/raddit -s /usr/sbin/nolog
 install -d -m 755 /opt/raddit
 install -m 755 "$HERE/deploy.sh" /opt/raddit/deploy.sh
 install -d -m 750 /etc/raddit
-install -m 644 "$HERE/raddit-web@.service" "$HERE/raddit-reddit@.service" /etc/systemd/system/
+install -m 644 "$HERE/raddit-web@.service" "$HERE/raddit-reddit@.service" \
+  "$HERE/raddit-backfill@.service" "$HERE/raddit-backfill@.timer" /etc/systemd/system/
+# 백필 타이머(#199)는 이력 DB 를 가진 환경에서만 손으로 켠다: systemctl enable --now raddit-backfill@dev.timer
 # 개발 사이트 basic_auth 해시 — 저장소에 두지 않는다. 없으면 Caddyfile 의 import 가 실패하므로 먼저 만든다:
 #   H=$(caddy hash-password)   # 평문은 프롬프트로만 입력(명령줄·로그에 남기지 않음)
 #   printf 'basic_auth {\n\traddit %s\n}\n' "$H" > /etc/caddy/raddit-dev-auth.caddy

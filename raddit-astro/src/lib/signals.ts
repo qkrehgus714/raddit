@@ -17,8 +17,14 @@ import * as up from "./upstream";
 import type { MentionItem, SpikeQuote } from "./upstream";
 import { checkNews, etDay, isMarketWindow, marketSession, SPIKE } from "./spike";
 import type { MarketSession } from "./spike";
+import { APEWISDOM_OK, resolveMentions, tradestieBaseline, type MentionSourceInfo } from "./mentionSource";
 import { getDaily, peekFinraShortMap } from "./services";
+import { WORD_TICKERS } from "./wordTickers";
+import { marketFactor } from "./marketFactor";
 import { kstTime } from "./tz";
+import type { RelatedState } from "./relatedNews";
+import { peekRelated, refreshRelated } from "./relatedStore";
+import { boardSurges } from "./surgeBoard";
 
 // ── 튜닝 상수 — 임계값 조정은 여기서만 (설계 §4·§5, 결정 D1~D10) ──
 
@@ -48,15 +54,8 @@ export const SIGNAL = {
   RING_KEEP_SEC: 2 * 3600,      // 가속 계산용 언급 링버퍼 (최근 2시간)
   EVENT_KEEP_SEC: 48 * 3600,    // 응답에 싣는 이벤트 이력
   NEWS_FRESH_SEC: 12 * 3600,
-  /**
-   * 단어형 티커 (D6: 제외가 아니라 꼬리표 + 강 등급 금지). 일반 단어와 겹쳐 잘못 집계되기
-   * 쉬운 것들 — 12-03 실측 상위권과 raddit-reddit 주석 예시에서 모았다. 실제 종목일 수도
-   * 있다(PR = Permian Resources).
-   */
-  WORD_TICKERS: new Set([
-    "IT", "ES", "YOU", "PR", "AGI", "ARR", "AM", "GOAT", "TIL", "ALL", "ONE", "ON", "SO",
-    "BIG", "RUN", "LOVE", "DD", "CEO", "EV", "AI", "OPEN", "NOW", "IQ",
-  ]),
+  /** 단어형 티커 (D6: 제외가 아니라 꼬리표 + 강 등급 금지). 화면 꼬리표와 같은 목록 — wordTickers.ts (B3) */
+  WORD_TICKERS,
   /**
    * 신호에서 아예 빼는 티커 (S4). 언급이 거의 전부 종목이 아닌 다른 뜻으로 확인된 것만 넣는다 —
    * 꼬리표(WORD_TICKERS)로는 '급증' 등급이 그대로 떠서 상위를 차지했다.
@@ -149,6 +148,23 @@ export function pickBaseline(
     return { value: table.byTicker.get(ticker) ?? 0, src: "7d" };
   }
   return { value: mentions24hAgo ?? 0, src: "24h" };
+}
+
+/**
+ * 시장 보정 평소 (B2) — 평소 × 그 시각 시장 배수(전체 종목 배수의 중앙값, marketFactor.ts).
+ * 이렇게 두면 배수·차이·히스테리시스·지도·상세가 모두 "시장 대비"로 맞는다.
+ */
+export function adjustedBaseline(
+  table: BaselineTable | null, ticker: string, mentions24hAgo: number | null | undefined, factor: number,
+): { value: number; src: BaselineSrc } {
+  const b = pickBaseline(table, ticker, mentions24hAgo);
+  return { value: b.value * factor, src: b.src };
+}
+
+/** 이번 회차 언급 목록의 시장 배수 */
+export function liveMarketFactor(mentions: MentionItem[], table: BaselineTable | null): number {
+  return marketFactor(mentions.filter(it => !SIGNAL.NOISE_TICKERS.has(it.ticker))
+    .map(it => [it.mentions, pickBaseline(table, it.ticker, it.mentions_24h_ago).value] as const), SIGNAL.K);
 }
 
 /**
@@ -283,6 +299,8 @@ export interface SignalItem {
   news_title: string | null;
   news_url: string | null;
   short_vol_pct?: number | null;
+  /** 첫 화면 급증 칸의 관련 소식 (relatedStore.ts). 급증·강 상위 몇 종목만 있다 */
+  related?: RelatedState;
 }
 
 export interface UnrelatedItem {
@@ -326,7 +344,13 @@ export interface SignalsPayload {
   /** ET 벽시계 기준 현재 세션 (23/5). 야간 가격은 참고용이라 화면에 구분해 보여 준다. */
   session: MarketSession;
   /** days: 기준선에 실제로 쌓인 일수 — 라벨은 "7일"이 아니라 이 값으로 쓴다(최대 6, 최근 24시간 제외). */
-  baseline: { mode: "7d" | "24h" | "mixed"; snap_count: number; days: number; coverage_7d: number };
+  baseline: {
+    mode: "7d" | "24h" | "mixed"; snap_count: number; days: number; coverage_7d: number;
+    /** 시장 배수 (B2) — 평소에 곱한 값. 1 이면 보정 없음 */
+    market_factor: number;
+  };
+  /** 언급 수의 출처. apewisdom 이 아니면 baseline·ratio 도 그 출처의 지난 날들로 낸 값이다 */
+  source: MentionSourceInfo;
   persisted: boolean;             // signal_event 를 저장할 수 있는지 (DB 유무)
   items: SignalItem[];
   unrelated: UnrelatedItem[];
@@ -442,7 +466,7 @@ async function realUnrelatedSource(ctx: UnrelatedCtx): Promise<UnrelatedItem[]> 
   }
   return pickUnrelated(poolCache.rows, {
     mentions: new Map([...ctx.mentions].map(([t, m]) => [t, m.mentions])),
-    baseline: (t) => pickBaseline(ctx.table, t, ctx.mentions.get(t)?.mentions_24h_ago),
+    baseline: (t) => adjustedBaseline(ctx.table, t, ctx.mentions.get(t)?.mentions_24h_ago, ctx.factor ?? 1),
     signalTickers: ctx.signalTickers,
     nowSec: ctx.nowSec,
   }).slice(0, SCREENER.MAX_ITEMS);
@@ -512,11 +536,12 @@ const LV_CHAR: Record<Level, string> = { strong: "s", surge: "u", watch: "w" };
 
 function setLive(
   mentions: MentionItem[], table: BaselineTable | null, levelOf: (t: string, M: number, B: number) => Level | null, nowSec: number,
+  factor: number,
 ): void {
   const rows = new Map<string, [number, number, number | null, string]>();
   mentions.forEach((it, i) => {
     if (rows.size >= LIVE_MAX || SIGNAL.NOISE_TICKERS.has(it.ticker)) return;
-    const b = pickBaseline(table, it.ticker, it.mentions_24h_ago).value;
+    const b = adjustedBaseline(table, it.ticker, it.mentions_24h_ago, factor).value;
     const lv = levelOf(it.ticker, it.mentions, b);
     if (it.mentions < 3 && !lv) return;
     rows.set(it.ticker, [it.mentions, Math.round(b * 10) / 10, i + 1, lv ? LV_CHAR[lv] : "-"]);
@@ -531,10 +556,12 @@ function setLive(
  * 건드리지 않는다. 등급은 직전 판정 상태를 이전 등급으로 삼아 같은 규칙(judgeSurge·holdLevel)으로 본다.
  */
 export async function refreshLive(deps: SignalDeps = depsOverride ?? REAL, nowMs: number = Date.now()): Promise<void> {
+  if (stateSource !== "apewisdom") return; // 지도 이력은 ApeWisdom 값이라 다른 출처 점을 얹지 않는다
   const mentions = dedupe(await deps.fetchMentions());
   const table = deps.baseline(nowMs);
   setLive(mentions, table, (t, M, B) => holdLevel(states.get(t)?.level ?? null,
-    judgeSurge(M, B, { wordTicker: SIGNAL.WORD_TICKERS.has(t) }), M, B), Math.floor(nowMs / 1000));
+    judgeSurge(M, B, { wordTicker: SIGNAL.WORD_TICKERS.has(t) }), M, B), Math.floor(nowMs / 1000),
+    liveMarketFactor(mentions, table));
 }
 
 /** 요청한 종목 + 지금 신호·관찰인 종목. 계산 전이면 빈 결과. */
@@ -556,6 +583,8 @@ export interface UnrelatedCtx {
   /** 이번 회차 신호 목록에 든 종목 — 레딧 무관에서 뺀다 */
   signalTickers: Set<string>;
   table: BaselineTable | null;
+  /** 시장 배수 (B2) — 없으면 1 */
+  factor?: number;
 }
 
 export function setUnrelatedSource(fn: typeof unrelatedSource): void {
@@ -564,12 +593,19 @@ export function setUnrelatedSource(fn: typeof unrelatedSource): void {
 
 /** 테스트 전용 */
 export function _resetSignalState(): void {
-  states.clear();
-  ring.length = 0;
+  resetSourceState();
+  stateSource = "apewisdom";
   baselineCache = null;
   latest = null;
   latestAt = 0;
   poolCache = null;
+}
+
+/** 앞 회차에 기대는 상태(이전 등급·한 시간 전 언급·실시간 점)의 출처. 바뀌면 전부 버린다 — 단위가 달라 이어 쓰면 가짜 급증이 된다 */
+let stateSource: MentionSourceInfo["id"] = "apewisdom";
+function resetSourceState(): void {
+  states.clear();
+  ring.length = 0;
   liveRows = new Map(); liveTs = 0; liveChangedAt = 0; liveSig = "";
 }
 
@@ -644,10 +680,16 @@ function dedupe(items: MentionItem[]): MentionItem[] {
  * 1회 계산: 언급 → 기준선 → 급증 판정 → 후보만 시세·5일 변화 → 단계 → 이벤트 저장 → 응답.
  * 결과는 모듈에 보관하고 /api/signals 가 직렬화만 한다.
  */
-export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Date.now()): Promise<SignalsPayload> {
+export async function computeSignals(
+  deps: SignalDeps = REAL, nowMs: number = Date.now(), source: MentionSourceInfo = APEWISDOM_OK,
+): Promise<SignalsPayload> {
+  const isApe = source.id === "apewisdom";
   const nowSec = Math.floor(nowMs / 1000);
   const mentions = dedupe(await deps.fetchMentions());
   const table = deps.baseline(nowMs);
+  // 다른 출처는 '오늘 누적'이라 이른 시간엔 전부 적다. 시장 배수를 곱하면 평소가 낮아져 가짜 급증이 된다
+  const factor = isApe ? liveMarketFactor(mentions, table) : 1;
+  if (source.id !== stateSource) { resetSourceState(); stateSource = source.id; }
 
   // 가속 링버퍼
   // 판정 후보가 될 수 있는 종목(M ≥ 3)만 담는다 — 840종목 × 2시간을 다 들고 있을 필요가 없다
@@ -661,7 +703,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
     if (SIGNAL.NOISE_TICKERS.has(it.ticker)) return;
     const prev = states.get(it.ticker)?.level ?? null;
     if (it.mentions < SIGNAL.LEVELS.watch.minM * SIGNAL.HOLD_M_FRAC && !prev) return;
-    const base = pickBaseline(table, it.ticker, it.mentions_24h_ago);
+    const base = adjustedBaseline(table, it.ticker, it.mentions_24h_ago, factor);
     const v = judgeSurge(it.mentions, base.value, { wordTicker: SIGNAL.WORD_TICKERS.has(it.ticker) });
     const level = holdLevel(prev, v, it.mentions, base.value);
     if (level) cands.push({ it, rank: i + 1, base, v, level });
@@ -671,7 +713,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
 
   // 지도 실시간 점 (#174 후속) — 판정과 같은 평소·등급을 그대로 남긴다
   const lvOf = new Map(cands.map(c => [c.it.ticker, c.level]));
-  setLive(mentions, table, t => lvOf.get(t) ?? null, nowSec);
+  if (isApe) setLive(mentions, table, t => lvOf.get(t) ?? null, nowSec, factor);
 
   // 2) 후보만 시세 (v7 배치) + 5일 변화 (일봉 10분 캐시)
   const quotes = cands.length ? await deps.fetchQuotes([...candTickers]) : new Map<string, SpikeQuote>();
@@ -683,7 +725,8 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   }));
 
   // 3) 단계·이벤트
-  const db = deps.db();
+  // 이벤트 이력에는 출처 칸이 없다 — ApeWisdom 값만 쓴다
+  const db = isApe ? deps.db() : null;
   const items: SignalItem[] = [];
   for (const c of cands) {
     const q = quotes.get(c.it.ticker) ?? null;
@@ -739,7 +782,7 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
   if (unrelatedSource) {
     try {
       unrelated = await unrelatedSource({
-        nowSec, table, signalTickers: new Set(items.map(i => i.ticker)),
+        nowSec, table, factor, signalTickers: new Set(items.map(i => i.ticker)),
         mentions: new Map(mentions.map(m => [m.ticker, m])),
       });
     } catch (e) {
@@ -778,7 +821,9 @@ export async function computeSignals(deps: SignalDeps = REAL, nowMs: number = Da
       snap_count: table?.snapCount ?? 0,
       days: baselineDays(table?.snapCount ?? 0),
       coverage_7d: items.length ? round2(sevenD / items.length) : 0,
+      market_factor: round2(factor),
     },
+    source,
     persisted: db != null,
     items, unrelated, events,
   };
@@ -836,17 +881,35 @@ export async function getSignals(): Promise<SignalsPayload> {
   const p = latest!;
   const finra = peekFinraShortMap();
   const short = (t: string) => finra?.map.get(t)?.short_vol_pct ?? null;
+  const onBoard = new Set(boardSurges(p.items).top);
   return {
     ...p,
-    items: p.items.map(i => ({ ...i, short_vol_pct: short(i.ticker) })),
+    items: p.items.map(i => ({ ...i, short_vol_pct: short(i.ticker), ...(onBoard.has(i) ? { related: peekRelated(i.ticker) } : {}) })),
     unrelated: p.unrelated.map(u => ({ ...u, short_vol_pct: short(u.ticker) })),
   };
+}
+
+/** 쓸 출처를 고르고 그 출처의 평소값으로 계산한다. */
+async function computeResolved(): Promise<SignalsPayload> {
+  if (depsOverride) return computeSignals(depsOverride);
+  const p = await computeReal();
+  // 기다리지 않는다 — 소식 출처가 느려도 신호는 바로 나간다
+  void refreshRelated(boardSurges(p.items).top).catch(e => console.warn("[signals] 관련 소식 조회 실패:", e instanceof Error ? e.message : e));
+  return p;
+}
+
+async function computeReal(): Promise<SignalsPayload> {
+  const { items, source } = await resolveMentions("all-stocks");
+  const fetchMentions = async () => items;
+  if (source.id === "apewisdom") return computeSignals({ ...REAL, fetchMentions }, Date.now(), source);
+  const table = await tradestieBaseline();
+  return computeSignals({ ...REAL, fetchMentions, baseline: () => table }, Date.now(), source);
 }
 
 let inflight: Promise<SignalsPayload> | null = null;
 /** 계산 합치기 — 폴러와 첫 요청이 동시에 돌지 않게. */
 function runOnce(): Promise<SignalsPayload> {
-  if (!inflight) inflight = computeSignals(depsOverride ?? REAL).finally(() => { inflight = null; });
+  if (!inflight) inflight = computeResolved().finally(() => { inflight = null; });
   return inflight;
 }
 

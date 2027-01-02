@@ -156,3 +156,14 @@ describe("마이그레이션 — 기존 DB 에 칼럼 추가 (N7)", () => {
     expect(getDb()).not.toBeNull();
   });
 });
+
+describe("다른 프로세스와 같은 DB 쓰기 (#199)", () => {
+  afterEach(() => closeDb());
+
+  it("쓰기 잠금을 잠깐 기다린다 — 백필 작업이 쓰는 순간 정시 스냅샷이 SQLITE_BUSY 로 사라지지 않게", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "raddit-busy-")), "raddit.db");
+    process.env.RADDIT_DB_PATH = path;
+    const db = getDb()!;
+    expect((db.prepare("PRAGMA busy_timeout").get() as any).timeout).toBeGreaterThanOrEqual(5000);
+  });
+});

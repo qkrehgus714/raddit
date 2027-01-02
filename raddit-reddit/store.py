@@ -42,6 +42,15 @@ CREATE TABLE IF NOT EXISTS ticker_subs (
 );
 """
 
+# 지금까지 받은 가장 최근 글의 작성 시각. 글이 보존 기간을 넘겨 지워져도 남는다 — 원천이 멈춘 것은
+# 이 값으로 판단한다(수집 '성공'은 빈 응답에도 기록돼 2026-12-18~22 에 멈춤을 가렸다).
+_LATEST_POST = "latest_post"
+_RAISE_LATEST = (
+    "INSERT INTO meta(key, value) SELECT ?, MAX(created_utc) FROM posts WHERE created_utc <= ? "
+    "HAVING MAX(created_utc) IS NOT NULL ON CONFLICT(key) DO UPDATE SET value=excluded.value "
+    "WHERE CAST(excluded.value AS INTEGER) > CAST(meta.value AS INTEGER)"
+)
+
 # RPC 가 받는 종목 기호 범위 — BRK.B·BF-B 같은 점·하이픈 기호도 기록한다
 _TICKER_OK = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 
@@ -62,6 +71,7 @@ class Store:
         with self._wlock, self._conn() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
+            conn.execute(_RAISE_LATEST, (_LATEST_POST, int(time.time())))  # 이 값이 없던 기존 DB 채우기
 
     def upsert(self, posts: Iterable[dict], fetched_at: int) -> int:
         rows = [(p["id"], p["subreddit"], p["title"], p["url"], int(p["created_utc"]), int(fetched_at))
@@ -76,6 +86,7 @@ class Store:
                 "created_utc=excluded.created_utc, fetched_at=excluded.fetched_at",
                 rows,
             )
+            conn.execute(_RAISE_LATEST, (_LATEST_POST, int(fetched_at)))
         return len(rows)
 
     def delete_ids(self, ids: Iterable[str]) -> int:
@@ -96,6 +107,11 @@ class Store:
             row = conn.execute("SELECT MAX(created_utc) FROM posts WHERE subreddit = ?",
                                (subreddit,)).fetchone()
         return row[0] if row and row[0] is not None else None
+
+    def latest_post(self) -> Optional[int]:
+        """지금까지 받은 가장 최근 글의 작성 시각(글이 지워져도 유지)."""
+        v = self.get_meta(_LATEST_POST)
+        return int(v) if v else None
 
     def count(self) -> int:
         with self._conn() as conn:
