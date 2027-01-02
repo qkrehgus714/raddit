@@ -70,7 +70,8 @@ export interface MentionItem {
   ticker: string;
   name?: string;
   mentions: number;
-  upvotes: number;
+  /** 업보트를 주지 않는 출처면 null (mentionSource.ts) */
+  upvotes: number | null;
   rank_24h_ago?: number;
   mentions_24h_ago?: number;
   quote?: Quote | null;
@@ -885,7 +886,8 @@ export function fetchDailyChart(ticker: string): Promise<ChartData> {
 
 export interface RedditPost { title: string; url: string | null; subreddit: string | null; ts: number | null; }
 
-export async function fetchRedditPosts(ticker: string, limit = 15): Promise<RedditPost[]> {
+/** latest: 종목과 무관하게 지금까지 모은 가장 최근 글의 작성 시각(epoch sec). 옛 RPC 는 주지 않는다 → null */
+export async function fetchRedditPosts(ticker: string, limit = 15): Promise<{ posts: RedditPost[]; latest: number | null }> {
   if (!REDDIT_RPC_URL) {
     throw new Error("REDDIT_RPC_URL 이 설정되지 않음 (raddit-reddit 서비스 미구성)");
   }
@@ -898,8 +900,8 @@ export async function fetchRedditPosts(ticker: string, limit = 15): Promise<Redd
   if (!res.ok) {
     throw new Error(`Reddit RPC 응답 ${res.status} (raddit-reddit)`);
   }
-  const data = (await res.json()) as { posts?: RedditPost[] };
-  return data.posts ?? [];
+  const data = (await res.json()) as { posts?: RedditPost[]; latest_post_ts?: number | null };
+  return { posts: data.posts ?? [], latest: data.latest_post_ts ?? null };
 }
 
 export interface NewsItem {

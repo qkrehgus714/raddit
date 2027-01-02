@@ -237,9 +237,9 @@ describe("scripts/visit-stats.mjs", () => {
     expect(out).toMatch(/\/\s+3\s+2/);
   });
 
-  it("서버에 배포하지 않고 표준입력으로도 돈다 (ssh … node - < script)", () => {
+  it("서버에 배포하지 않고 표준입력으로도 돈다 (집계 파일 + main 호출)", () => {
     const out = execFileSync(process.execPath, ["--input-type=module", "-", seeded()], {
-      encoding: "utf8", input: readFileSync(script, "utf8"),
+      encoding: "utf8", input: `${readFileSync(resolve(__dirname, "visitStats.mjs"), "utf8")}\nawait main(process.argv.slice(2));`,
     });
     expect(out).toMatch(/news\.ycombinator\.com\s+1/);
   });

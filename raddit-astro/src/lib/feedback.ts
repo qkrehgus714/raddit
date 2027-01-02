@@ -3,7 +3,7 @@
  *
  * 개인정보는 최소로: IP 원문은 남기지 않고 그날 소금으로 만든 해시만 속도 제한에 쓰며, 날이 바뀌면
  * 그 해시도 지운다. 이메일은 답장을 원하는 사람이 직접 적은 경우에만 남는다.
- * 읽기는 공개 엔드포인트 없이 scripts/visit-stats.mjs (서버 SSH) 로만 한다.
+ * 읽기는 로그인한 오너만 — /owner (owner.ts) 또는 서버 SSH 로 scripts/visit-stats.mjs.
  */
 import type { DatabaseSync } from "node:sqlite";
 import { deviceOf, ipHash, utcDay } from "./visits";

@@ -27,6 +27,13 @@ export function hmsLabel(tsSec: number, lang: Lang): string {
   return `${p.hour}:${p.minute}:${p.second}`;
 }
 
+/** "12월 18일" / "Dec 18" */
+export function monthDay(tsSec: number, lang: Lang): string {
+  const p = parts(tsSec, lang);
+  const m = Number(p.month), d = Number(p.day);
+  return lang === "ko" ? `${m}월 ${d}일` : `${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[m - 1]} ${d}`;
+}
+
 /** 지도·신호 기록의 날짜(요일)와 "HH:mm" */
 export function timeLabel(tsSec: number, lang: Lang): { day: string; hm: string } {
   const p = parts(tsSec, lang);
