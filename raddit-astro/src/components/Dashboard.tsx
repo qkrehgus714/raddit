@@ -16,6 +16,8 @@ import { track } from "../lib/track";
 import Help from "./Help";
 import { chartTz, displayTz, fromKst, hmsLabel, timeLabel, tzLabel } from "../lib/displayTime";
 import { tickerFromUrl, urlWithTicker } from "../lib/tickerUrl";
+import SurgeBoard from "./SurgeBoard";
+import type { RelatedState } from "../lib/relatedNews";
 import SignalMap, { type MapPick, type MapSigInfo } from "./SignalMap";
 import { sourceNote } from "../lib/sourceNote";
 import type { MentionSourceInfo } from "../lib/mentionSource";
@@ -187,6 +189,7 @@ export default function Dashboard(props: { lang: Lang }) {
     p1_overnight?: boolean; flags: string[]; first_seen: number | null; stage_since: number | null; prev_stage: Stage | null;
     news: "none" | "recent" | "unknown" | null; news_title: string | null; news_url: string | null;
     short_vol_pct: number | null;
+    related?: RelatedState;
   }
   interface UnrelatedRow {
     ticker: string; name: string | null; price: number | null; price_session?: PriceSession | null; regular_price?: number | null;
@@ -199,6 +202,9 @@ export default function Dashboard(props: { lang: Lang }) {
   type Session = "overnight" | "pre" | "regular" | "post" | "closed";
   const [sigSession, setSigSession] = createSignal<Session | null>(null);
   const [sigErr, setSigErr] = createSignal("");
+  const [sigMode, setSigMode] = createSignal<string | null>(null);
+  /** 한 번이라도 받았나 — 받기 전을 "급증 없음"으로 보이지 않게 */
+  const [sigLoaded, setSigLoaded] = createSignal(false);
   // 언급 수의 출처 — 목록과 신호는 따로 받으므로 따로 든다
   const [src, setSrc] = createSignal<MentionSourceInfo | null>(null);
   const [sigSrc, setSigSrc] = createSignal<MentionSourceInfo | null>(null);
@@ -237,7 +243,9 @@ export default function Dashboard(props: { lang: Lang }) {
       setSigUnrelated(d.unrelated ?? []);
       setSigSession(d.session ?? null);
       setSigSrc(d.source ?? null);
+      setSigMode(d.baseline?.mode ?? null);
       setSigErr("");
+      setSigLoaded(true);
     } catch {
       setSigErr(t("sig.loadFailed"));
     } finally {
@@ -245,13 +253,21 @@ export default function Dashboard(props: { lang: Lang }) {
     }
   };
 
-  // 신호 뷰가 열려 있는 동안만 60초 갱신 (서버 폴러가 90초마다 계산)
+  // 첫 화면 급증 칸과 신호 뷰 모두 60초 갱신 (서버 폴러가 90초마다 계산, 응답은 서버 메모리에서 나온다)
   createEffect(() => {
-    if (viewMode() !== "signals" || marketVal() !== "stocks") return;
-    loadSigHist();
+    if (marketVal() !== "stocks") return;
+    if (viewMode() === "signals") loadSigHist();
     loadSignals();
-    const id = setInterval(loadSignals, 60_000);
+    const id = setInterval(() => { if (!document.hidden) loadSignals(); }, 60_000);
     onCleanup(() => clearInterval(id));
+  });
+  // 서버가 막 켜져 소식을 아직 못 붙였으면 1분을 기다리지 않고 몇 번만 다시 본다
+  let relatedTries = 0;
+  createEffect(() => {
+    if (!sigRows().some(r => r.related?.status === "pending") || relatedTries >= 3) return;
+    relatedTries++;
+    const id = setTimeout(loadSignals, 8_000);
+    onCleanup(() => clearTimeout(id));
   });
 
   const sessionLabel = (s: Session) => t(`sig.session.${s}`);
@@ -953,6 +969,12 @@ export default function Dashboard(props: { lang: Lang }) {
       { reddit, price: row?.price ?? null, session: row?.price_session ?? null, regular: row?.regular_price ?? null },
       signalDetailRange(mentionSince, Date.now() / 1000), true);
   };
+  /** 첫 화면 급증 칸 → 신호 탭에서 누른 것과 같은 상세 */
+  const openFromBoard = (ticker: string) => {
+    const x = sigRows().find(q => q.ticker === ticker);
+    if (!x) return openDetail(ticker);
+    openFromMap({ ticker, at: hmsLabel(Date.now() / 1000, lang).slice(0, 5), m: x.mentions, b: x.baseline, ratio: x.ratio, rank: x.rank, now: true }, null);
+  };
   /** 장외가 표시: 상세 차트의 현재가는 정규장 가격이라, 신호의 장외가를 따로 밝힌다. */
   const [dlgExtPrice, setDlgExtPrice] = createSignal("");
 
@@ -1309,7 +1331,6 @@ export default function Dashboard(props: { lang: Lang }) {
       else if (saved === "alerts" || saved === "hype") switchView("signals");
     } catch {}
     load();
-    loadSignals(); // 요약 띠의 "지금 신호" 숫자
     sfx = new Sfx();
     setSoundOn(sfx.on);
     const wake = () => sfx?.wake();
@@ -1490,40 +1511,42 @@ export default function Dashboard(props: { lang: Lang }) {
           <span class="cycle" aria-hidden="true"><i classList={{ run: loading() || (sigLoading() && viewMode() === "signals") }} /></span>
         </nav>
 
+        {/* 지금 급증 — 주식 순위 탭의 맨 위. 신호 탭에는 같은 내용의 지도가 있다 */}
+        <Show when={activeTab() === "rank" && marketVal() === "stocks"}>
+          <SurgeBoard lang={lang} rows={sigRows} mode={sigMode} sourceId={() => sigSrc()?.id ?? null}
+            loading={() => !sigLoaded() && !sigErr()} failed={() => !!sigErr() && !sigRows().length}
+            onOpen={openFromBoard} onMore={() => goTab("signals")} badge={SessionBadge} help={signalsHelp} num={Roll} />
+        </Show>
+
         <Show when={srcNote()}>{(n) => (
           <p class="src-note" role="status">{n().text}<Show when={n().href}>{" "}<a href={n().href!} target="_blank" rel="noopener">Tradestie</a></Show></p>
         )}</Show>
 
-        {/* 요약 타일 — 게이지 밖의 숫자들. 목록(필터 통과 종목) 기준이라 전체 종목을 그리는 신호 탭에서는 숨긴다 (점검 D5) */}
-        <section hidden={activeTab() === "signals"} class="stats ent" style={{ "--i": 2 }} aria-label={t("hero.aria")}>
-          <div class="stat">
-            <div class="k">{t("tile.topMentioned", { scope: scopeText(lang, { market: marketVal(), maxPrice: tiles().maxPrice }) })}</div>
-            <Show when={tiles().topClean} fallback={<b>–</b>}>{(c) => <b>{c().ticker} <span class="u"><Roll v={fmtInt(lang, c().mentions)} /></span></b>}</Show>
-            <div class="s"><SessionBadge /></div>
+        {/* 요약 한 줄 — 목록(필터 통과 종목) 기준이라 전체 종목을 그리는 신호 탭에서는 숨긴다 (점검 D5).
+            "지금 신호" 수는 위 급증 칸 제목과 신호 탭 이름에 있다 */}
+        <section hidden={activeTab() === "signals"} class="facts ent" style={{ "--i": 3 }} aria-label={t("hero.aria")}>
+          <div class="fact">
+            <span class="k">{t("tile.topMentioned", { scope: scopeText(lang, { market: marketVal(), maxPrice: tiles().maxPrice }) })}</span>
+            <Show when={tiles().topClean} fallback={<b>–</b>}>{(c) => <b>{c().ticker} <Roll v={fmtInt(lang, c().mentions)} /></b>}</Show>
           </div>
-          <div class="stat">
-            <div class="k">{t("hero.signals")}</div>
-            <b><Roll v={sigRows().length || (!sigLoading() && !sigErr()) ? String(hero().sig) : "–"} /></b>
-            <div class="s">{t("hero.signalsNote")}{signalsHelp()}</div>
-          </div>
-          <div class="stat">
-            <div class="k">{t("hero.climb")}</div>
+          <div class="fact">
+            <span class="k">{t("hero.climb")}</span>
             <b><Roll v={hero().climb && hero().climb!.d > 0 ? "+" + hero().climb!.d : "–"} /></b>
-            <div class="s"><Show when={hero().climb && hero().climb!.d > 0}>{t("hero.climbNote", { tk: hero().climb!.row.ticker, from: hero().climb!.row.rank_24h_ago, to: hero().climb!.row.rank })}</Show></div>
+            <Show when={hero().climb && hero().climb!.d > 0}><span class="s">{t("hero.climbNote", { tk: hero().climb!.row.ticker, from: hero().climb!.row.rank_24h_ago, to: hero().climb!.row.rank })}</span></Show>
           </div>
-          <div class="stat">
-            <div class="k">{t("tile.topMover")}</div>
+          <div class="fact">
+            <span class="k">{t("tile.topMover")}</span>
             <Show when={tiles().topMover} fallback={<b>–</b>}>
               {(mover) => (<>
                 <b classList={{ up: mover().chg > 0, down: mover().chg < 0 }}><Roll v={fmtSigned(mover().chg)} /></b>
-                <div class="s">{mover().ticker} {mover().name || ""} · {mover().price != null ? fmtPrice(mover().price) : "-"}</div>
+                <span class="s" title={mover().name || ""}>{mover().ticker} · {mover().price != null ? fmtPrice(mover().price) : "-"}</span>
               </>)}
             </Show>
           </div>
-          <div class="stat">
-            <div class="k">{t("tile.scanned")}</div>
-            <b><Roll v={scanned() ? String(tiles().scanned) : "–"} /></b>
-            <div class="s">{t("hero.scannedNote", { n: tiles().rowsLen })} · {tiles().maxPrice > 0 && marketVal() === "stocks" ? t("tile.under", { p: tiles().maxPrice }) : t("tile.noPriceFilter")} · {t("tile.minMentions")}</div>
+          <div class="fact">
+            <span class="k">{t("tile.scanned")}</span>
+            <b><Roll v={scanned() ? fmtInt(lang, tiles().scanned) : "–"} /></b>
+            <span class="s">{t("hero.scannedNote", { n: tiles().rowsLen })} · {tiles().maxPrice > 0 && marketVal() === "stocks" ? t("tile.under", { p: tiles().maxPrice }) : t("tile.noPriceFilter")} · {t("tile.minMentions")}</span>
           </div>
         </section>
 

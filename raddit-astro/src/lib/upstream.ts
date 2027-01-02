@@ -18,8 +18,8 @@ const YAHOO_QUOTE_URL = (ticker: string) =>
   // overnightPrice=true: 23/5 거래(2026-12-06~) 야간 세션을 받는다. 붙이지 않으면 야간 시각이
   // marketState=PREPRE 로 오고 overnightMarketPrice 가 빠진다 (실측 2026-12-07 ET 00:30).
   `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(ticker)}&overnightPrice=true`;
-const NEWS_SEARCH_URL = (q: string) =>
-  `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=0&newsCount=25`;
+const NEWS_SEARCH_URL = (q: string, n: number) =>
+  `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=0&newsCount=${n}`;
 const SYMBOL_SEARCH_URL = (q: string) =>
   `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=8&newsCount=0`;
 const STOCKTWITS_URL = (ticker: string) =>
@@ -912,8 +912,8 @@ export interface NewsItem {
   relatedTickers?: string[];
 }
 
-export async function fetchNews(ticker: string): Promise<NewsItem[]> {
-  const data = await getJson(NEWS_SEARCH_URL(ticker.replace(/-USD$/, "")));
+export async function fetchNews(ticker: string, count = 25): Promise<NewsItem[]> {
+  const data = await getJson(NEWS_SEARCH_URL(ticker.replace(/-USD$/, ""), count));
   return (data.news ?? []).map((n: any) => ({
     title: n.title,
     publisher: n.publisher,
@@ -1039,6 +1039,8 @@ export async function tickerToCik(ticker: string): Promise<string | null> {
 
 export interface SecFiling {
   form: string; date: string; docDesc: string | null; url: string;
+  /** 8-K 항목 번호 ("2.02,9.01"). 다른 양식은 빈 값 */
+  items?: string;
 }
 export interface SecFinancials {
   // 이름은 응답 호환을 위해 그대로 두지만 **TTM 이 아니다**(감사 B-4). 직전 회계연도(FY) 값이
@@ -1144,6 +1146,38 @@ export function financialsFromFacts(cf: any): SecFinancials | null {
   return null;
 }
 
+/** submissions 응답의 최근 공시 중 want 를 통과한 것 최대 8건. 순수 함수. */
+export function filingsFromSubmissions(sub: any, cik: string, want: (form: string) => boolean): SecFiling[] {
+  const filings: SecFiling[] = [];
+  const r = sub?.filings?.recent;
+  if (!r || !Array.isArray(r.form)) return filings;
+  const cikInt = String(parseInt(cik, 10));
+  for (let i = 0; i < r.form.length && filings.length < 8; i++) {
+    const form = String(r.form[i] ?? "");
+    if (!want(form)) continue;
+    const accession = r.accessionNumber?.[i];
+    const pdoc = r.primaryDocument?.[i];
+    if (!accession || !pdoc) continue;
+    filings.push({
+      form,
+      date: r.filingDate?.[i] ? String(r.filingDate[i]) : "",
+      docDesc: r.primaryDocDescription?.[i] ? String(r.primaryDocDescription[i]) : null,
+      url: `https://www.sec.gov/Archives/edgar/data/${cikInt}/${String(accession).replace(/-/g, "")}/${pdoc}`,
+      ...(r.items?.[i] ? { items: String(r.items[i]) } : {}),
+    });
+  }
+  return filings;
+}
+
+/** 서버에 실제 SEC 연락처가 설정돼 있는지. 없으면 새 기능은 SEC 에 요청하지 않는다(자리표시자로 부르지 않는다). */
+export const secContactSet = (): boolean => SEC_UA !== SEC_UA_FALLBACK;
+
+/** 최근 공시만 — 재무(companyfacts, 수 MB)는 받지 않는다. 미등록 종목이면 빈 목록. */
+export async function fetchRecentFilings(ticker: string, want: (form: string) => boolean): Promise<SecFiling[]> {
+  const cik = await tickerToCik(ticker);
+  return cik ? filingsFromSubmissions(await secGet(submissionsUrl(cik)), cik, want) : [];
+}
+
 /**
  * SEC EDGAR 펀더멘털 조회 — 최근 관련 공시 + 재무 하이라이트(XBRL).
  * CIK 미등록(OTC/소형주)이면 {cik:null,...} 반환. 네트워크 오류는 throw.
@@ -1153,32 +1187,10 @@ export async function fetchFundamentals(ticker: string): Promise<Fundamentals | 
   const cik = await tickerToCik(ticker);
   if (!cik) return { cik: null, filings: [], financials: null };
 
-  // 1) 공시 — submissions.filings.recent 에서 관련 form 최근 8건
+  // 1) 공시 — 관련 form 최근 8건
   let filings: SecFiling[] = [];
   try {
-    const sub = await secGet(submissionsUrl(cik));
-    const r = sub?.filings?.recent;
-    if (r && Array.isArray(r.form)) {
-      const cikInt = String(parseInt(cik, 10));
-      const forms: any[] = r.form;
-      const acc: any[] = r.accessionNumber ?? [];
-      const dates: any[] = r.filingDate ?? [];
-      const pdocs: any[] = r.primaryDocument ?? [];
-      const pdesc: any[] = r.primaryDocDescription ?? [];
-      for (let i = 0; i < forms.length && filings.length < 8; i++) {
-        const form = String(forms[i] ?? "");
-        if (!isRelevantForm(form)) continue;
-        const accession = acc[i];
-        const pdoc = pdocs[i];
-        if (!accession || !pdoc) continue;
-        filings.push({
-          form,
-          date: dates[i] ? String(dates[i]) : "",
-          docDesc: pdesc[i] ? String(pdesc[i]) : null,
-          url: `https://www.sec.gov/Archives/edgar/data/${cikInt}/${String(accession).replace(/-/g, "")}/${pdoc}`,
-        });
-      }
-    }
+    filings = filingsFromSubmissions(await secGet(submissionsUrl(cik)), cik, isRelevantForm);
   } catch {
     // submissions 실패 — 공시 빈 목록. 재무는 계속 시도.
   }

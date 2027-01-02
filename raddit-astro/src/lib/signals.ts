@@ -22,6 +22,9 @@ import { getDaily, peekFinraShortMap } from "./services";
 import { WORD_TICKERS } from "./wordTickers";
 import { marketFactor } from "./marketFactor";
 import { kstTime } from "./tz";
+import type { RelatedState } from "./relatedNews";
+import { peekRelated, refreshRelated } from "./relatedStore";
+import { boardSurges } from "./surgeBoard";
 
 // ── 튜닝 상수 — 임계값 조정은 여기서만 (설계 §4·§5, 결정 D1~D10) ──
 
@@ -296,6 +299,8 @@ export interface SignalItem {
   news_title: string | null;
   news_url: string | null;
   short_vol_pct?: number | null;
+  /** 첫 화면 급증 칸의 관련 소식 (relatedStore.ts). 급증·강 상위 몇 종목만 있다 */
+  related?: RelatedState;
 }
 
 export interface UnrelatedItem {
@@ -876,9 +881,10 @@ export async function getSignals(): Promise<SignalsPayload> {
   const p = latest!;
   const finra = peekFinraShortMap();
   const short = (t: string) => finra?.map.get(t)?.short_vol_pct ?? null;
+  const onBoard = new Set(boardSurges(p.items).top);
   return {
     ...p,
-    items: p.items.map(i => ({ ...i, short_vol_pct: short(i.ticker) })),
+    items: p.items.map(i => ({ ...i, short_vol_pct: short(i.ticker), ...(onBoard.has(i) ? { related: peekRelated(i.ticker) } : {}) })),
     unrelated: p.unrelated.map(u => ({ ...u, short_vol_pct: short(u.ticker) })),
   };
 }
@@ -886,6 +892,13 @@ export async function getSignals(): Promise<SignalsPayload> {
 /** 쓸 출처를 고르고 그 출처의 평소값으로 계산한다. */
 async function computeResolved(): Promise<SignalsPayload> {
   if (depsOverride) return computeSignals(depsOverride);
+  const p = await computeReal();
+  // 기다리지 않는다 — 소식 출처가 느려도 신호는 바로 나간다
+  void refreshRelated(boardSurges(p.items).top).catch(e => console.warn("[signals] 관련 소식 조회 실패:", e instanceof Error ? e.message : e));
+  return p;
+}
+
+async function computeReal(): Promise<SignalsPayload> {
   const { items, source } = await resolveMentions("all-stocks");
   const fetchMentions = async () => items;
   if (source.id === "apewisdom") return computeSignals({ ...REAL, fetchMentions }, Date.now(), source);
